@@ -17,17 +17,22 @@ type RetryConfig = rpc.RetryConfig
 // ProviderConfig is an alias for rpc.ProviderConfig.
 type ProviderConfig = rpc.ProviderConfig
 
-// ChainConfig configures one EVM chain and its USDT contract.
+// ChainConfig configures one EVM-compatible chain and its USDT contract.
+// Tron Mainnet is supported through its Ethereum-compatible /jsonrpc endpoint.
 type ChainConfig struct {
-	// ChainID is the EVM chain ID, for example 1 for Ethereum Mainnet.
+	// ChainID is the chain ID returned by eth_chainId. Examples: 1 for
+	// Ethereum Mainnet, 728126428 for Tron Mainnet.
 	ChainID uint64
 	// Name is a human-readable chain name used in events and logs. If empty,
 	// the built-in name is used when known, otherwise "chain-<id>".
 	Name string
-	// RPCURL is an HTTP(S) EVM JSON-RPC endpoint. It may contain an API key;
-	// the SDK redacts it from logs and errors.
+	// RPCURL is an HTTP(S) EVM-compatible JSON-RPC endpoint. Tron's
+	// Ethereum-compatible /jsonrpc endpoint is supported. It may contain an
+	// API key; the SDK redacts it from logs and errors.
 	RPCURL string
-	// TokenAddress is the ERC-20 USDT contract address. Required.
+	// TokenAddress is the token contract address. It accepts a 0x-prefixed
+	// 20-byte hex address on all supported chains, or a Base58Check Tron
+	// address (T...) when ChainID is TronChainID. Required.
 	TokenAddress string
 	// Provider optionally names a key in Config.Providers. Chains using the
 	// same provider share one rate limiter.
@@ -254,10 +259,10 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 		if chainCfg.TokenAddress == "" {
 			return nil, &ConfigError{Field: fmt.Sprintf("Chains[%d].TokenAddress", i), Err: fmt.Errorf("is required")}
 		}
-		if !common.IsHexAddress(chainCfg.TokenAddress) {
-			return nil, &ConfigError{Field: fmt.Sprintf("Chains[%d].TokenAddress", i), Err: fmt.Errorf("is not a valid hex address")}
+		token, err := chain.ParseTokenAddress(chainCfg.ChainID, chainCfg.TokenAddress)
+		if err != nil {
+			return nil, &ConfigError{Field: fmt.Sprintf("Chains[%d].TokenAddress", i), Err: fmt.Errorf("is not a valid hex address or Tron Base58 address: %w", err)}
 		}
-		token := common.HexToAddress(chainCfg.TokenAddress)
 		if token == (common.Address{}) {
 			return nil, &ConfigError{Field: fmt.Sprintf("Chains[%d].TokenAddress", i), Err: fmt.Errorf("must not be the zero address")}
 		}

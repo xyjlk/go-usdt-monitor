@@ -4,8 +4,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/xyjlk/go-usdt-monitor.svg)](https://pkg.go.dev/github.com/xyjlk/go-usdt-monitor)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-一个轻量、可复用、面向生产环境的 Go SDK：监听指定 EVM 链上**某一个 USDT
-合约的全部 ERC-20 `Transfer` 事件**，解析后通过回调交给调用方。
+一个轻量、可复用、面向生产环境的 Go SDK：监听指定链上**某一个 USDT 合约的全部
+ERC-20/TRC-20 `Transfer` 事件**，解析后通过回调交给调用方。
 
 SDK 只负责链上扫描：RPC、`eth_getLogs`、区块游标、确认数、链重组、重试和限流。
 **不负责**收款地址管理、余额、订单或业务入账。
@@ -40,16 +40,21 @@ SDK 只负责链上扫描：RPC、`eth_getLogs`、区块游标、确认数、链
 | Ethereum Mainnet | 1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 |
 | Polygon PoS | 137 | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | 6 |
 | Arbitrum One | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 |
+| Tron Mainnet | 728126428 | `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`（`0xa614f803b6fd780986a42c78ec9c7f77e6ded13c`） | 6 |
 
-地址在 2026-11-29 通过 Tether、Polygon 官方文档、Blockscan/Etherscan 以及真实
-主网 `symbol()` / `decimals()` 调用核实。当前 Polygon / Arbitrum 合约返回的新
-symbol 分别为 `USDT0` / `USD₮0`；SDK 会在启动时动态读取合约值。`chain` 包仅提供
-便利预设，调用方始终可以传入任意 ERC-20 合约地址。后续增加 BSC、Optimism、Base、
-Avalanche 等 EVM 链不需要修改扫描器。
+Tron 通过其 Ethereum-compatible `/jsonrpc` 接口接入。SDK 内部使用 20 字节 hex
+地址，`TokenAddress` 同时接受 Base58Check `T...` 地址和 hex 形式。
 
-开发阶段还使用 Infura 对 Ethereum / Polygon / Arbitrum 三条主网进行了真实多链
-冒烟测试，三条链均成功收到已确认事件；共享 Provider 遇到 HTTP 429 时会自动退避
-重试。
+地址在 2026-11-29/30 通过 Tether、Polygon 官方文档、Blockscan/Etherscan、TronScan
+以及真实主网 `symbol()` / `decimals()` 调用核实。当前 Polygon / Arbitrum 合约返回
+的新 symbol 分别为 `USDT0` / `USD₮0`；SDK 会在启动时动态读取合约值。`chain` 包
+仅提供便利预设，调用方始终可以传入任意兼容合约地址。后续增加 BSC、Optimism、
+Base、Avalanche 等 EVM 链不需要修改扫描器。
+
+开发阶段使用 Infura 对 Ethereum / Polygon / Arbitrum 三条主网、并使用 Tron
+`/jsonrpc` 对 Tron 主网进行了真实冒烟测试，四条链均成功收到事件；Tron 事件地址
+可以通过 `chain.TronAddressFromHex` 转回 Base58。共享 Provider 遇到 HTTP 429 时
+会自动退避重试。
 
 ## 安装
 
@@ -174,14 +179,62 @@ cfg := monitor.Config{
 相同 `Provider` 的链共享同一个限流器。若 `Providers` 只有一个条目，可以省略
 `Provider`，所有链自动共享；配置多个 Provider 时必须显式指定。
 
-完整示例：[`examples/multichain`](examples/multichain/main.go)；实时 Credits 诊断程序：
+完整示例：[`examples/multichain`](examples/multichain/main.go)、
+[`examples/tron`](examples/tron/main.go)；实时 Credits 诊断程序：
 [`cmd/credits-test`](cmd/credits-test/main.go)。
+
+## Tron
+
+Tron 提供 Ethereum-compatible `/jsonrpc` 接口，复用同一扫描器：
+
+```go
+tron := chain.Tron()
+
+cfg := monitor.Config{
+	Chains: []monitor.ChainConfig{
+		{
+			ChainID:      tron.ChainID, // 728126428
+			Name:         tron.Name,
+			RPCURL:       os.Getenv("TRON_RPC_URL"), // .../jsonrpc
+			TokenAddress: tron.USDTBase58,           // TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t
+		},
+	},
+	PollInterval:   15 * time.Second,
+	Confirmations:  20, // Tron solidified 区块通常约 19 个确认
+	BlockRange:     50,
+	MinBlockRange:  1,
+	MaxBlockRange:  200,
+	RequestTimeout: 30 * time.Second,
+}
+
+m, err := monitor.New(cfg)
+// ...
+m.OnTransfer(func(ctx context.Context, event monitor.TransferEvent) error {
+	log.Printf("from=%s to=%s amount=%s tx=%s",
+		chain.TronAddressFromHex(event.From),
+		chain.TronAddressFromHex(event.To),
+		event.Amount,
+		event.TxHash,
+	)
+	return nil
+})
+```
+
+- `ChainID` 为 `728126428`。
+- `TokenAddress` 接受 Base58Check `T...` 合约地址，也接受 20 字节 `0x...` 形式。
+- `event.From` / `event.To` 为跨链统一的 20 字节地址，可用
+  `chain.TronAddressFromHex` 转回 Tron Base58。
+- SDK 使用 Tron 的 `eth_getLogs`、`eth_getBlockByNumber`、`eth_call` 和
+  `eth_chainId`。
+- RPC URL 通常包含 API Key，请用 `TRON_RPC_URL` 环境变量，不要提交到仓库。
+
+完整示例：[`examples/tron`](examples/tron/main.go)。
 
 ## 事件字段
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `ChainID` | `uint64` | EVM 链 ID |
+| `ChainID` | `uint64` | 兼容 EVM 的链 ID（Tron 为 `728126428`） |
 | `ChainName` | `string` | 链名称 |
 | `TokenAddress` | `common.Address` | 发出日志的 USDT 合约 |
 | `Symbol` | `string` | 链上 `symbol()` 或覆盖值 |
@@ -201,6 +254,9 @@ cfg := monitor.Config{
 
 `Amount` 通过整数和字符串运算生成，不经过 `float32/float64`，2^256-1 也能精确
 表示；末尾无意义的零会删除，例如 6 位精度下的 `1500000` 输出 `"1.5"`。
+
+Tron 事件的 `From` / `To` 同样为 20 字节地址；可用
+`chain.TronAddressFromHex(event.From)` 转为 Base58 地址。
 
 ## 配置默认值
 
@@ -420,7 +476,7 @@ go build ./...
 ```
 
 单元测试和集成测试使用确定性的内存 JSON-RPC 服务，不需要付费 RPC。覆盖日志解析、
-金额边界、链配置、多链并发、共享 Credits 限流、严格滚动窗口与旧突发行为回归、
+金额边界、链配置、Tron Base58 地址与校验和、多链并发、共享 Credits 限流、严格滚动窗口与旧突发行为回归、
 429/`-32005`/超时/5xx/参数错误、按链/按方法的 429 快照诊断、回调重试、游标推进、
 链重组、自适应范围和完整 Mock 流程。
 

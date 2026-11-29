@@ -39,6 +39,14 @@ func TestKnownChains(t *testing.T) {
 			symbol:   "USD₮0",
 			decimals: 6,
 		},
+		{
+			name:     "Tron",
+			info:     Tron(),
+			chainID:  TronChainID,
+			usdt:     "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+			symbol:   "USDT",
+			decimals: 6,
+		},
 	}
 
 	seen := make(map[uint64]bool)
@@ -61,6 +69,9 @@ func TestKnownChains(t *testing.T) {
 			}
 			if tt.info.Decimals != tt.decimals {
 				t.Errorf("Decimals = %d, want %d", tt.info.Decimals, tt.decimals)
+			}
+			if tt.name == "Tron" && tt.info.USDTBase58 != "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t" {
+				t.Errorf("USDTBase58 = %q", tt.info.USDTBase58)
 			}
 			if seen[tt.info.ChainID] {
 				t.Errorf("duplicate chain ID %d", tt.info.ChainID)
@@ -88,12 +99,53 @@ func TestLookup(t *testing.T) {
 
 func TestAllReturnsCopy(t *testing.T) {
 	all := All()
-	if len(all) != 3 {
-		t.Fatalf("len(All()) = %d, want 3", len(all))
+	if len(all) != 4 {
+		t.Fatalf("len(All()) = %d, want 4", len(all))
 	}
 	all[0].USDT = common.Address{}
 	again := All()
 	if again[0].USDT == (common.Address{}) {
 		t.Fatal("All() exposed mutable package state")
+	}
+}
+
+func TestTronAddressRoundTrip(t *testing.T) {
+	base58Address := "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+	hexAddress := common.HexToAddress("0xa614f803b6fd780986a42c78ec9c7f77e6ded13c")
+
+	decoded, err := TronAddressToHex(base58Address)
+	if err != nil {
+		t.Fatalf("TronAddressToHex() error = %v", err)
+	}
+	if decoded != hexAddress {
+		t.Fatalf("decoded = %s, want %s", decoded, hexAddress)
+	}
+	encoded := TronAddressFromHex(hexAddress)
+	if encoded != base58Address {
+		t.Fatalf("TronAddressFromHex() = %s, want %s", encoded, base58Address)
+	}
+	if got := TronAddressFromHex(Tron().USDT); got != Tron().USDTBase58 {
+		t.Fatalf("Tron preset address mismatch: %s vs %s", got, Tron().USDTBase58)
+	}
+}
+
+func TestParseTokenAddress(t *testing.T) {
+	hexAddress := common.HexToAddress("0xa614f803b6fd780986a42c78ec9c7f77e6ded13c")
+	got, err := ParseTokenAddress(TronChainID, "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+	if err != nil || got != hexAddress {
+		t.Fatalf("ParseTokenAddress(tron base58) = %s, %v", got, err)
+	}
+	got, err = ParseTokenAddress(1, hexAddress.Hex())
+	if err != nil || got != hexAddress {
+		t.Fatalf("ParseTokenAddress(hex) = %s, %v", got, err)
+	}
+	if _, err := ParseTokenAddress(1, "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"); err == nil {
+		t.Fatal("ParseTokenAddress accepted a Tron address on Ethereum")
+	}
+}
+
+func TestTronAddressRejectsBadChecksum(t *testing.T) {
+	if _, err := TronAddressToHex("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6u"); err == nil {
+		t.Fatal("TronAddressToHex accepted a bad checksum")
 	}
 }

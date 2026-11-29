@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/xyjlk/go-usdt-monitor/chain"
 )
 
 func validConfig() Config {
@@ -211,5 +214,23 @@ func TestNormalizeConfigRejectsInvalidProviderLimiter(t *testing.T) {
 	cfg.Chains[0].Provider = "infura"
 	if _, err := normalizeConfig(cfg); err == nil {
 		t.Fatal("normalizeConfig() error = nil, want provider validation error")
+	}
+}
+
+func TestNormalizeConfigAcceptsTronBase58Token(t *testing.T) {
+	cfg := validConfig()
+	cfg.Chains[0] = ChainConfig{
+		ChainID:      chain.TronChainID,
+		Name:         "Tron",
+		RPCURL:       "https://tron.example/jsonrpc",
+		TokenAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+	}
+	got, err := normalizeConfig(cfg)
+	if err != nil {
+		t.Fatalf("normalizeConfig() error = %v", err)
+	}
+	want := common.HexToAddress("0xa614f803b6fd780986a42c78ec9c7f77e6ded13c")
+	if got.chains[0].token != want {
+		t.Fatalf("token = %s, want %s", got.chains[0].token, want)
 	}
 }

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
+### Added
+
+- Tron Mainnet support through Tron's Ethereum-compatible `/jsonrpc` API.
+- `chain.Tron()` metadata for the canonical USDT TRC-20 contract.
+- Base58Check address support in `ChainConfig.TokenAddress` for Tron.
+- `chain.TronAddressFromHex` / `chain.TronAddressToHex` conversion helpers with
+  checksum validation.
+- `examples/tron` runnable integration.
+- Documentation and tests for Tron chain ID, contract address, event scanning,
+  and Base58 conversion.
+
+### Changed
+
+- `chain.Info` now includes `USDTBase58` for Tron while retaining the 20-byte
+  `USDT` address used by the JSON-RPC scanner.
+
 ## [0.1.2] - 2026-11-30
 
 ### Added
@@ -65,7 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/xyjlk/go-usdt-monitor/releases/tag/v0.1.0

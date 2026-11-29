@@ -4,8 +4,9 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/xyjlk/go-usdt-monitor.svg)](https://pkg.go.dev/github.com/xyjlk/go-usdt-monitor)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A small, production-oriented Go SDK that scans **all ERC-20 `Transfer` events**
-for one USDT contract per EVM chain and delivers decoded events to your code.
+A small, production-oriented Go SDK that scans **all ERC-20/TRC-20 `Transfer`
+events** for one USDT contract per chain and delivers decoded events to your
+code.
 
 The SDK owns the chain mechanics: RPC access, `eth_getLogs`, block cursors,
 confirmation depth, reorg detection, retries, and rate limiting. It does **not**
@@ -26,6 +27,7 @@ USDT contract ──eth_getLogs(Transfer)──> parser ──> TransferEvent �
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Multi-chain and shared Infura credits](#multi-chain-and-shared-infura-credits)
+- [Tron](#tron)
 - [Event fields](#event-fields)
 - [Configuration](#configuration)
 - [RPC rate limiting and Infura credits](#rpc-rate-limiting-and-infura-credits)
@@ -72,14 +74,19 @@ This SDK deliberately does **not**:
 | Ethereum Mainnet | 1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | USDT | 6 |
 | Polygon PoS Mainnet | 137 | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | USDT0 | 6 |
 | Arbitrum One | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | USD₮0 | 6 |
+| Tron Mainnet | 728126428 | `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t` (`0xa614f803b6fd780986a42c78ec9c7f77e6ded13c`) | USDT | 6 |
+
+Tron is supported through its Ethereum-compatible JSON-RPC endpoint
+(`/jsonrpc`). The SDK uses the 20-byte hex form internally and accepts either
+the Base58Check `T...` address or the hex form in `TokenAddress`.
 
 At the time of writing, the Polygon and Arbitrum contracts return the newer
 `USDT0` / `USD₮0` symbol strings from `symbol()`. The SDK reads the symbol from
 the contract at startup, so event data always reflects the actual contract.
-Presets are available in [`chain`](chain/chain.go), but **any** ERC-20 contract
-address can be supplied.
+Presets are available in [`chain`](chain/chain.go), but **any** compatible
+contract address can be supplied.
 
-Address sources and verification performed on 2026-11-29:
+Address sources and verification performed on 2026-11-29/30:
 
 - Ethereum: [Tether supported protocols](https://tether.to/en/supported-protocols/)
   and [Etherscan](https://etherscan.io/token/0xdac17f958d2ee523a2206206994597c13d831ec7).
@@ -87,11 +94,14 @@ Address sources and verification performed on 2026-11-29:
   (listed as USDT0).
 - Arbitrum: [Blockscan multichain](https://blockscan.com/Address/0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9)
   and the live contract.
-- `symbol()` and `decimals()` were additionally read from all three live
-  contracts over Infura during development.
-- A live multi-chain smoke run against Infura Mainnet, Polygon, and Arbitrum
-  endpoints delivered confirmed events from all three chains; HTTP 429
-  responses from the shared provider were retried with backoff automatically.
+- Tron: [Tether supported protocols](https://tether.to/en/supported-protocols/)
+  and [TronScan USDT](https://tronscan.org/#/token20/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t);
+  `eth_chainId`, `eth_call`, `eth_getBlockByNumber`, and `eth_getLogs` were
+  verified against the Tron `/jsonrpc` endpoint.
+- `symbol()` and `decimals()` were additionally read from all four live
+  contracts during development.
+- Live smoke runs delivered confirmed events from Ethereum, Polygon, Arbitrum,
+  and Tron. Infura HTTP 429 responses were retried with backoff automatically.
 
 Adding BSC, Optimism, Base, Avalanche, or another EVM network only requires a
 new `ChainConfig`; no scanner changes are needed.
@@ -232,13 +242,64 @@ provider is configured.
 A complete runnable example is in
 [`examples/multichain`](examples/multichain/main.go).
 
+## Tron
+
+Tron exposes an Ethereum-compatible `/jsonrpc` endpoint. No separate scanner is
+needed:
+
+```go
+tron := chain.Tron()
+
+cfg := monitor.Config{
+	Chains: []monitor.ChainConfig{
+		{
+			ChainID:      tron.ChainID, // 728126428
+			Name:         tron.Name,
+			RPCURL:       os.Getenv("TRON_RPC_URL"), // .../jsonrpc
+			TokenAddress: tron.USDTBase58,           // TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t
+		},
+	},
+	PollInterval:   15 * time.Second,
+	Confirmations:  20, // Tron solidified blocks are commonly ~19 deep.
+	BlockRange:     50,
+	MinBlockRange:  1,
+	MaxBlockRange:  200,
+	RequestTimeout: 30 * time.Second,
+}
+
+m, err := monitor.New(cfg)
+// ...
+m.OnTransfer(func(ctx context.Context, event monitor.TransferEvent) error {
+	log.Printf("from=%s to=%s amount=%s tx=%s",
+		chain.TronAddressFromHex(event.From),
+		chain.TronAddressFromHex(event.To),
+		event.Amount,
+		event.TxHash,
+	)
+	return nil
+})
+```
+
+- `ChainID` is `728126428`.
+- `TokenAddress` accepts the Base58Check `T...` contract address or its
+  20-byte `0x...` form.
+- `event.From` and `event.To` are 20-byte addresses for consistency across
+  chains. Convert them back to Tron Base58 with `chain.TronAddressFromHex`.
+- The SDK uses Tron's `eth_getLogs`, `eth_getBlockByNumber`, `eth_call`, and
+  `eth_chainId` methods.
+- Do not commit the RPC URL: it usually contains an API key. Use
+  `TRON_RPC_URL`.
+
+Complete runnable example:
+[`examples/tron`](examples/tron/main.go).
+
 ## Event fields
 
 `TransferEvent` contains:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `ChainID` | `uint64` | EVM chain ID. |
+| `ChainID` | `uint64` | EVM-compatible chain ID (Tron: `728126428`). |
 | `ChainName` | `string` | Configured or preset name. |
 | `TokenAddress` | `common.Address` | USDT contract that emitted the log. |
 | `Symbol` | `string` | On-chain `symbol()` or configured override. |
@@ -260,6 +321,9 @@ A complete runnable example is in
 `float32` or `float64`, so values such as 2^256-1 remain exact. Trailing
 fractional zeros are removed: `1500000` with 6 decimals becomes `"1.5"`, not
 `"1.500000"`.
+
+For Tron events, `From`/`To` are the same 20-byte form; use
+`chain.TronAddressFromHex(event.From)` to display the Base58Check address.
 
 `EventStatusReorged` is reserved for caller-defined state. The SDK does not
 mutate an already-delivered event; it reports a replacement through `OnReorg`.
@@ -561,18 +625,23 @@ structured logger. A logger must be safe for concurrent use.
   retries, bounded lifecycle.
 - [`examples/multichain`](examples/multichain/main.go) — Ethereum + Polygon +
   Arbitrum with one shared Infura credit budget.
+- [`examples/tron`](examples/tron/main.go) — Tron Mainnet USDT via a Tron
+  Ethereum-compatible `/jsonrpc` endpoint.
 - [`cmd/credits-test`](cmd/credits-test/main.go) — live credit usage and 429
   diagnosis with a configurable API key and poll interval.
 
-Run them with an API key in the environment:
+Run them with the required endpoint in the environment:
 
 ```bash
 export INFURA_API_KEY=your_key_here
 go run ./examples/basic
 go run ./examples/multichain
+
+export TRON_RPC_URL=https://your-tron-jsonrpc-provider/jsonrpc
+go run ./examples/tron
 ```
 
-Never commit API keys. The repository does not contain one.
+Never commit API keys or private RPC URLs. The repository does not contain any.
 
 ## Testing
 
@@ -588,7 +657,8 @@ provider is not required. The suite covers:
 
 - Transfer log decoding and amount formatting (including 2^256-1 and
   non-6-decimal tokens);
-- chain presets and configuration validation;
+- chain presets and configuration validation, including Tron Base58 addresses;
+- Tron address round-trip conversion and bad-checksum rejection;
 - multi-chain concurrent scanning and shared provider limiters;
 - strict rolling-window credit accounting and the old-burst regression;
 - HTTP 429, JSON-RPC `-32005`, timeouts, 5xx, invalid-parameter and

@@ -3,19 +3,21 @@
 //
 // The contract addresses below were verified against public chain
 // documentation and the live contracts (symbol() and decimals()) on
-// 2026-11-29. Callers are not required to use these presets: every
-// ChainConfig accepts any ERC-20 contract address.
+// 2026-11-29 and 2026-11-30. Callers are not required to use these presets:
+// every ChainConfig accepts any compatible token contract address.
 package chain
 
 import "github.com/ethereum/go-ethereum/common"
 
-// Info describes an EVM chain and its canonical USDT ERC-20 contract.
+// Info describes an EVM-compatible chain and its canonical USDT ERC-20/TRC-20
+// contract.
 type Info struct {
-	ChainID  uint64         // EVM chain ID.
-	Name     string         // Human-readable chain name.
-	USDT     common.Address // Canonical USDT contract address.
-	Symbol   string         // Symbol returned by the canonical contract.
-	Decimals uint8          // Decimals returned by the canonical contract.
+	ChainID    uint64         // EVM-compatible chain ID.
+	Name       string         // Human-readable chain name.
+	USDT       common.Address // Canonical USDT contract as a 20-byte address.
+	USDTBase58 string         // Base58 form for Tron; empty for EVM chains.
+	Symbol     string         // Symbol returned by the canonical contract.
+	Decimals   uint8          // Decimals returned by the canonical contract.
 }
 
 var (
@@ -40,7 +42,15 @@ var (
 		Symbol:   "USD₮0",
 		Decimals: 6,
 	}
-	all = []Info{ethereum, polygon, arbitrum}
+	tron = Info{
+		ChainID:    TronChainID,
+		Name:       "Tron",
+		USDT:       common.HexToAddress("0xa614f803b6fd780986a42c78ec9c7f77e6ded13c"),
+		USDTBase58: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+		Symbol:     "USDT",
+		Decimals:   6,
+	}
+	all = []Info{ethereum, polygon, arbitrum, tron}
 )
 
 // Ethereum returns the Ethereum Mainnet USDT metadata.
@@ -52,7 +62,12 @@ func Polygon() Info { return polygon }
 // Arbitrum returns the Arbitrum One USDT metadata.
 func Arbitrum() Info { return arbitrum }
 
-// Lookup returns the known chain with the given EVM chain ID.
+// Tron returns the Tron Mainnet USDT TRC-20 metadata. USDTBase58 contains the
+// canonical Base58Check contract address; USDT contains its 20-byte hex form
+// used by Tron's Ethereum-compatible JSON-RPC API.
+func Tron() Info { return tron }
+
+// Lookup returns the known chain with the given EVM-compatible chain ID.
 func Lookup(chainID uint64) (Info, bool) {
 	for _, info := range all {
 		if info.ChainID == chainID {

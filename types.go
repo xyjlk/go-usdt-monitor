@@ -1,9 +1,10 @@
-// Package monitor provides a production-oriented listener for ERC-20
+// Package monitor provides a production-oriented listener for ERC-20/TRC-20
 // Transfer events emitted by a configured USDT contract.
 //
 // The SDK intentionally does not manage recipient addresses, balances, orders,
 // or business accounting. It scans all Transfer logs for one contract per
-// chain and delivers decoded events to the caller.
+// chain and delivers decoded events to the caller. Tron is supported through
+// its Ethereum-compatible /jsonrpc endpoint.
 package monitor
 
 import (
@@ -32,20 +33,22 @@ const (
 	StatusReorged EventStatus = "reorged"
 )
 
-// TransferEvent is a decoded ERC-20 Transfer event.
+// TransferEvent is a decoded ERC-20/TRC-20 Transfer event.
 //
 // Confirmations is latestBlock - BlockNumber + 1 at the time the event was
 // produced. An event is marked StatusConfirmed only when Confirmations is at
-// least the configured required confirmation count.
+// least the configured required confirmation count. From and To are 20-byte
+// addresses on every chain; use chain.TronAddressFromHex for Tron Base58
+// display.
 type TransferEvent struct {
-	ChainID      uint64         `json:"chainId"`      // EVM chain ID.
+	ChainID      uint64         `json:"chainId"`      // EVM-compatible chain ID.
 	ChainName    string         `json:"chainName"`    // Human-readable chain name.
 	TokenAddress common.Address `json:"tokenAddress"` // Emitting USDT contract.
 	Symbol       string         `json:"symbol"`       // On-chain symbol or override.
 	Decimals     uint8          `json:"decimals"`     // Token decimals.
 
-	From      common.Address `json:"from"`      // Sender; may be the zero address for mints.
-	To        common.Address `json:"to"`        // Recipient; may be the zero address for burns.
+	From      common.Address `json:"from"`      // 20-byte sender; zero for mints.
+	To        common.Address `json:"to"`        // 20-byte recipient; zero for burns.
 	Amount    string         `json:"amount"`    // Exact decimal string, no floating point.
 	RawAmount *big.Int       `json:"rawAmount"` // Exact base-unit integer amount.
 
@@ -70,7 +73,7 @@ type TransferEvent struct {
 // there. The scan cursor is only set to a canonical block after this callback
 // succeeds (when a callback is configured).
 type ReorgEvent struct {
-	ChainID       uint64         `json:"chainId"`       // EVM chain ID.
+	ChainID       uint64         `json:"chainId"`       // EVM-compatible chain ID.
 	ChainName     string         `json:"chainName"`     // Human-readable chain name.
 	TokenAddress  common.Address `json:"tokenAddress"`  // Contract being scanned.
 	ForkBlock     uint64         `json:"forkBlock"`     // Conservative first affected block.
