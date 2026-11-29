@@ -1,0 +1,338 @@
+# go-usdt-monitor
+
+[![CI](https://github.com/xyjlk/go-usdt-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/xyjlk/go-usdt-monitor/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/xyjlk/go-usdt-monitor.svg)](https://pkg.go.dev/github.com/xyjlk/go-usdt-monitor)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+一个轻量、可复用、面向生产环境的 Go SDK：监听指定 EVM 链上**某一个 USDT
+合约的全部 ERC-20 `Transfer` 事件**，解析后通过回调交给调用方。
+
+SDK 只负责链上扫描：RPC、`eth_getLogs`、区块游标、确认数、链重组、重试和限流。
+**不负责**收款地址管理、余额、订单或业务入账。
+
+## 特性
+
+- 每条链独立扫描任务和内存区块游标，支持多链并发。
+- `eth_getLogs` 按可配置、自适应调整的区块范围批量查询。
+- 只按 `Transfer(address,address,uint256)` 事件签名过滤，不设置
+  `topics[1]` / `topics[2]` 地址过滤。
+- 使用 `math/big` 精确处理金额，绝不使用浮点数。
+- 启动时自动读取 `symbol()` 和 `decimals()`，也支持手动覆盖。
+- 支持确认数、`BlockHash` 链重组检测和 `OnReorg` 通知。
+- 回调至少一次投递，失败可重试；调用方使用
+  `ChainID + TxHash + LogIndex` 实现幂等。
+- 区分 HTTP 429、JSON-RPC `-32005`、超时、连接失败、返回日志过多、参数错误。
+- 按 Provider 共享请求限流和 **Credits** 限流，避免多链突破同一个 API Key 配额。
+- 不依赖数据库、Web 框架或地址簿。
+
+## 不做什么
+
+- 不添加/删除/维护监控地址。
+- 不过滤收款地址或发送地址。
+- 不维护用户与钱包映射。
+- 不查询余额、创建充值订单或更新业务余额。
+- 不持久化扫描游标。
+
+## 支持的链
+
+| 链 | Chain ID | USDT 合约 | 精度 |
+|---|---:|---|---:|
+| Ethereum Mainnet | 1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 |
+| Polygon PoS | 137 | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | 6 |
+| Arbitrum One | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | 6 |
+
+地址在 2026-11-29 通过 Tether、Polygon 官方文档、Blockscan/Etherscan 以及真实
+主网 `symbol()` / `decimals()` 调用核实。当前 Polygon / Arbitrum 合约返回的新
+symbol 分别为 `USDT0` / `USD₮0`；SDK 会在启动时动态读取合约值。`chain` 包仅提供
+便利预设，调用方始终可以传入任意 ERC-20 合约地址。后续增加 BSC、Optimism、Base、
+Avalanche 等 EVM 链不需要修改扫描器。
+
+开发阶段还使用 Infura 对 Ethereum / Polygon / Arbitrum 三条主网进行了真实多链
+冒烟测试，三条链均成功收到已确认事件；共享 Provider 遇到 HTTP 429 时会自动退避
+重试。
+
+## 安装
+
+```bash
+go get github.com/xyjlk/go-usdt-monitor
+```
+
+需要 Go 1.24 或更高版本。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	monitor "github.com/xyjlk/go-usdt-monitor"
+)
+
+func main() {
+	apiKey := os.Getenv("INFURA_API_KEY")
+	if apiKey == "" {
+		log.Fatal("INFURA_API_KEY is required")
+	}
+
+	cfg := monitor.Config{
+		Chains: []monitor.ChainConfig{
+			{
+				ChainID:      1,
+				Name:         "Ethereum",
+				RPCURL:       "https://mainnet.infura.io/v3/" + apiKey,
+				TokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+			},
+		},
+		PollInterval:  30 * time.Second,
+		Confirmations: 12,
+	}
+
+	m, err := monitor.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	m.OnTransfer(func(ctx context.Context, event monitor.TransferEvent) error {
+		log.Printf("chain=%s from=%s to=%s amount=%s tx=%s block=%d status=%s",
+			event.ChainName, event.From, event.To, event.Amount,
+			event.TxHash, event.BlockNumber, event.Status)
+		return nil
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := m.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	if err := m.Wait(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`Start` 完成链 ID 校验、代币元数据读取并启动扫描后返回；`Wait` 阻塞到上下文取消
+或 `Stop()` 被调用。最小程序也可以直接使用
+`m.Start(context.Background())` 然后 `m.Wait()`。
+
+**幂等键：`ChainID + TxHash + LogIndex`。**
+
+## 多链与共享 Infura Credits
+
+```go
+cfg := monitor.Config{
+	Chains: []monitor.ChainConfig{
+		{
+			ChainID: 1, Name: "Ethereum",
+			RPCURL:       "https://mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+			Provider:     "infura",
+		},
+		{
+			ChainID: 137, Name: "Polygon",
+			RPCURL:       "https://polygon-mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+			Provider:     "infura",
+		},
+		{
+			ChainID: 42161, Name: "Arbitrum",
+			RPCURL:       "https://arbitrum-mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+			Provider:     "infura",
+		},
+	},
+	Providers: map[string]monitor.ProviderConfig{
+		"infura": {
+			RequestsPerSecond: 10,
+			RequestBurst:      5,
+			CreditsPerSecond:  500, // Infura Free；请按实际套餐修改
+			CreditBurst:       500,
+			DefaultCreditCost: 80,
+			CreditCosts: map[string]int{
+				"eth_chainId":          5,
+				"eth_blockNumber":      80,
+				"eth_getBlockByNumber": 80,
+				"eth_call":             80,
+				"eth_getLogs":          255,
+			},
+		},
+	},
+	PollInterval:  30 * time.Second,
+	Confirmations: 12,
+	StaggerDelay:  250 * time.Millisecond,
+}
+```
+
+相同 `Provider` 的链共享同一个限流器。若 `Providers` 只有一个条目，可以省略
+`Provider`，所有链自动共享；配置多个 Provider 时必须显式指定。
+
+完整示例：[`examples/multichain`](examples/multichain/main.go)。
+
+## 事件字段
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `ChainID` | `uint64` | EVM 链 ID |
+| `ChainName` | `string` | 链名称 |
+| `TokenAddress` | `common.Address` | 发出日志的 USDT 合约 |
+| `Symbol` | `string` | 链上 `symbol()` 或覆盖值 |
+| `Decimals` | `uint8` | 链上 `decimals()` 或覆盖值 |
+| `From` | `common.Address` | 发送方（铸造时可能为零地址） |
+| `To` | `common.Address` | 接收方（销毁时可能为零地址） |
+| `Amount` | `string` | 精确十进制字符串，如 `"1.234567"` |
+| `RawAmount` | `*big.Int` | 原始整数金额 |
+| `TxHash` | `common.Hash` | 交易哈希 |
+| `BlockNumber` | `uint64` | 区块高度 |
+| `BlockHash` | `common.Hash` | 扫描时的区块哈希 |
+| `TxIndex` | `uint` | 交易在区块中的索引 |
+| `LogIndex` | `uint` | 日志在区块中的索引 |
+| `Timestamp` | `time.Time` | 区块时间（UTC） |
+| `Confirmations` | `uint64` | 扫描时 `latest - block + 1` |
+| `Status` | `EventStatus` | 达到确认数时为 `confirmed`，否则 `pending` |
+
+`Amount` 通过整数和字符串运算生成，不经过 `float32/float64`，2^256-1 也能精确
+表示；末尾无意义的零会删除，例如 6 位精度下的 `1500000` 输出 `"1.5"`。
+
+## 配置默认值
+
+| 配置 | 默认值 | 说明 |
+|---|---|---|
+| `PollInterval` | `30s` | 扫描轮询间隔 |
+| `Confirmations` | `12` | 确认数 |
+| `BlockRange` | `50` | 初始区块范围 |
+| `MinBlockRange` / `MaxBlockRange` | `1` / `1000` | 自适应范围边界 |
+| `GrowThreshold` / `ShrinkThreshold` | `100` / `5000` | 范围内日志数阈值 |
+| `ReorgDepth` | `128` | 内存中用于重组回溯的区块哈希范围 |
+| `StaggerDelay` | `250ms` | 多链启动错峰 |
+| `PollJitter` | `0.1` | 轮询随机抖动比例 |
+| `RequestTimeout` | `30s` | 单次 RPC HTTP 超时 |
+| `Retry` | 6 次，500ms 起，最大 20s，×2，±20% | RPC 重试 |
+| `CallbackRetry` | 同上 | 回调重试 |
+
+所有重试次数、初始/最大等待时间、倍率、抖动均可配置。非标准代币可通过
+`TokenSymbol` / `TokenDecimals` 跳过元数据 RPC。
+
+## RPC 限流与 Infura Credits
+
+限流器有两个独立维度：
+
+- `RequestsPerSecond` + `RequestBurst`：请求次数。
+- `CreditsPerSecond` + `CreditBurst`：按 JSON-RPC 方法加权的 Credits。
+
+`ProviderConfig` 由所有引用该 Provider 的链共享。SDK **不硬编码任何 Provider
+的免费额度或 Credits 表**，所有参数由调用方配置。
+
+2026-11-29 查询 [Infura Credit costs](https://docs.infura.io/get-started/pricing/credit-cost)
+与 [Pricing](https://docs.infura.io/get-started/pricing) 的结果：
+
+| 方法 | Credits |
+|---|---:|
+| `eth_chainId` | 5 |
+| `eth_blockNumber` | 80 |
+| `eth_getBlockByNumber` | 80 |
+| `eth_call` | 80 |
+| `eth_getLogs` | 255 |
+
+当时 Free 套餐为 **500 credits/秒**、3,000,000 credits/天。套餐和价格会变化，请以
+Infura 官网为准。一个链每轮至少消耗 `80 + 80 + 80 + 255 = 495` Credits（尚未
+计算有日志区块的时间戳查询），多链共享限流非常关键。
+
+`CreditBurst` 必须不小于最大的单方法 Credits；为 0 时默认取
+`max(CreditsPerSecond, 最大方法费用)`。
+
+### 自适应扫描
+
+- 启动时从当前安全高度 `latest - confirmations + 1` 开始，不补扫停机期间历史。
+- 每轮只查询游标之后、安全高度之前的区块。
+- 成功处理完整个目标范围后才推进游标。
+- 查询范围过大或返回日志过多时自动减半；429 / `-32005` 只退避，不缩小区块范围。
+- 时间戳只查询有匹配日志的区块，并按区块号缓存。
+- 日志很少时逐步扩大范围，最大到 `MaxBlockRange`。
+
+## 确认数与链重组
+
+定义：
+
+- `Confirmations = latest - BlockNumber + 1`（事件所在区块算第 1 个确认）。
+- 安全高度 = `latest - requiredConfirmations + 1`。
+- 扫描器只查询安全高度以内的日志，因此正常事件至少达到配置确认数。
+- 只有 `Confirmations >= required` 才标记 `confirmed`。
+
+链重组：
+
+- 扫描器在每轮检查游标区块的规范哈希。
+- 哈希变化时，在 `ReorgDepth` 内回溯缓存，触发 `OnReorg`，重置游标并重扫规范链。
+- `ForkBlock` 是保守值；窗口内找不到匹配缓存时，会从最旧可能分叉点重扫。
+- 已交付的旧链事件无法撤回，调用方必须结合重组通知和幂等键自行对账。
+- `OnReorg` 持续失败时不会越过未通知的重组继续前进，下一轮会重试通知。
+
+`confirmed` **不等于绝对最终性**，只表示扫描时已达到配置的确认深度。
+
+## 投递可靠性与边界
+
+- 投递语义为 **at-least-once**，允许重复。
+- 同一条链内按日志顺序串行回调；不同链并发，慢回调不会阻塞其他链。
+- 回调失败会按 `CallbackRetry` 重试；全部失败后游标不前进，下一轮会重放该范围。
+- 游标只在内存中。进程重启后从新的安全高度开始，不补扫停机期间区块；崩溃可能
+  导致停机窗口事件丢失。本 SDK 不宣称崩溃安全的 exactly-once。
+- 无法解析的 Transfer 日志会记录告警并跳过，不会永久卡住扫描器。
+- `Monitor.Errors()` 提供非阻塞诊断通道，`Wait` 返回后关闭；也可以通过 `Logger`
+  接收结构化日志。
+
+## 错误处理
+
+- `Start` 返回配置、连接、链 ID、代币元数据错误。
+- 链 ID 不匹配可用 `errors.Is(err, monitor.ErrChainIDMismatch)` 判断。
+- 元数据读取失败包裹 `monitor.ErrTokenMetadata`。
+- 运行期错误通过日志和 `Errors()` 报告；扫描循环继续。
+- `rpc.KindOf(err)` 可区分 `rate_limited`、`timeout`、`connection`、
+  `range_too_large`、`unavailable`、`invalid_argument`、`canceled`、`unknown`。
+- RPC URL 可能含 API Key，SDK 会在错误和日志中脱敏。
+
+## 日志
+
+`monitor.Logger` 只有 `Debug/Info/Warn/Error` 四个方法；默认丢弃日志。
+可用 `monitor.NewSlogLogger(*slog.Logger)` 适配 `log/slog`。SDK 不直接输出业务
+日志，Logger 实现需并发安全。
+
+## 测试
+
+```bash
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+单元测试和集成测试使用确定性的内存 JSON-RPC 服务，不需要付费 RPC。覆盖日志解析、
+金额边界、链配置、多链并发、共享 Credits 限流、429/`-32005`/超时/5xx/参数错误、
+回调重试、游标推进、链重组、自适应范围和完整 Mock 流程。
+
+## 目录结构
+
+```
+.
+├── chain/              链与 USDT 预设
+├── parser/             Transfer 解析与精确金额格式化
+├── rpc/                JSON-RPC 客户端、错误分类、重试、限流
+├── internal/testrpc/   测试用内存 JSON-RPC 服务
+├── examples/           可运行示例
+├── tests/              仅使用公开 API 的黑盒测试
+├── monitor.go          对外生命周期与多链编排
+├── scanner.go          单链扫描、确认数、重组
+├── types.go            公开事件和回调类型
+├── config.go           配置与默认值
+├── errors.go           公开错误类型
+└── logger.go           Logger 接口和 slog 适配
+```
+
+## License
+
+MIT，详见 [LICENSE](LICENSE)。

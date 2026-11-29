@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest a focused improvement to the SDK.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or behavior
+      description: Explain the smallest change that solves the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - Chain support / presets
+        - Scanner behavior
+        - RPC, retries, or rate limiting
+        - Public API
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: This request does not add address management, balance lookup, or deposit business logic.
+          required: true
+        - label: I searched existing issues and discussions.
+          required: true

@@ -1,0 +1,491 @@
+# go-usdt-monitor
+
+[![CI](https://github.com/xyjlk/go-usdt-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/xyjlk/go-usdt-monitor/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/xyjlk/go-usdt-monitor.svg)](https://pkg.go.dev/github.com/xyjlk/go-usdt-monitor)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+A small, production-oriented Go SDK that scans **all ERC-20 `Transfer` events**
+for one USDT contract per EVM chain and delivers decoded events to your code.
+
+The SDK owns the chain mechanics: RPC access, `eth_getLogs`, block cursors,
+confirmation depth, reorg detection, retries, and rate limiting. It does **not**
+own recipient addresses, balances, orders, or accounting. Those belong to the
+calling application.
+
+```
+USDT contract ──eth_getLogs(Transfer)──> parser ──> TransferEvent ──> your callback
+      ▲                                                                    │
+      └──────────── scanner cursor / confirmations / reorg ◄────────────────┘
+```
+
+## Contents
+
+- [Features](#features)
+- [Non-goals](#non-goals)
+- [Supported chains](#supported-chains)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Multi-chain and shared Infura credits](#multi-chain-and-shared-infura-credits)
+- [Event fields](#event-fields)
+- [Configuration](#configuration)
+- [RPC rate limiting and Infura credits](#rpc-rate-limiting-and-infura-credits)
+- [Confirmations and chain reorganizations](#confirmations-and-chain-reorganizations)
+- [Delivery guarantees and reliability boundaries](#delivery-guarantees-and-reliability-boundaries)
+- [Error handling](#error-handling)
+- [Logging](#logging)
+- [Examples](#examples)
+- [Testing](#testing)
+- [Project layout](#project-layout)
+- [License](#license)
+
+## Features
+
+- One scanner per chain, with an independent in-memory block cursor.
+- `eth_getLogs` batched over configurable, adaptive block ranges.
+- `Transfer(address,address,uint256)` topic filtering only: **no recipient or
+  sender topic filters**.
+- Exact integer amount handling with `math/big`; no floating point.
+- On-chain `symbol()` and `decimals()` detection, with optional overrides.
+- Confirmation-depth scanning and `BlockHash`-based reorg detection.
+- At-least-once callback delivery with configurable retries.
+- Exponential backoff with jitter for HTTP 429, JSON-RPC `-32005`, timeouts,
+  connection failures, and provider 5xx responses.
+- Provider-scoped request and **credit** limiters shared by all chains that use
+  the same RPC provider/API key.
+- No database, ORM, address book, or business framework.
+
+## Non-goals
+
+This SDK deliberately does **not**:
+
+- add, remove, or manage monitored addresses;
+- filter by sender or recipient;
+- maintain users, wallets, deposits, or balances;
+- query account balances or create orders;
+- bind to a database or web framework;
+- persist the scan cursor.
+
+## Supported chains
+
+| Chain | Chain ID | Canonical USDT contract | Symbol | Decimals |
+|---|---:|---|---|---:|
+| Ethereum Mainnet | 1 | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | USDT | 6 |
+| Polygon PoS Mainnet | 137 | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | USDT0 | 6 |
+| Arbitrum One | 42161 | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | USD₮0 | 6 |
+
+At the time of writing, the Polygon and Arbitrum contracts return the newer
+`USDT0` / `USD₮0` symbol strings from `symbol()`. The SDK reads the symbol from
+the contract at startup, so event data always reflects the actual contract.
+Presets are available in [`chain`](chain/chain.go), but **any** ERC-20 contract
+address can be supplied.
+
+Address sources and verification performed on 2026-11-29:
+
+- Ethereum: [Tether supported protocols](https://tether.to/en/supported-protocols/)
+  and [Etherscan](https://etherscan.io/token/0xdac17f958d2ee523a2206206994597c13d831ec7).
+- Polygon: [Polygon stablecoin documentation](https://docs.polygon.technology/payment-services/stablecoins/available-stablecoins.md)
+  (listed as USDT0).
+- Arbitrum: [Blockscan multichain](https://blockscan.com/Address/0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9)
+  and the live contract.
+- `symbol()` and `decimals()` were additionally read from all three live
+  contracts over Infura during development.
+- A live multi-chain smoke run against Infura Mainnet, Polygon, and Arbitrum
+  endpoints delivered confirmed events from all three chains; HTTP 429
+  responses from the shared provider were retried with backoff automatically.
+
+Adding BSC, Optimism, Base, Avalanche, or another EVM network only requires a
+new `ChainConfig`; no scanner changes are needed.
+
+## Install
+
+```bash
+go get github.com/xyjlk/go-usdt-monitor
+```
+
+Go 1.24 or newer is required.
+
+## Quick start
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	monitor "github.com/xyjlk/go-usdt-monitor"
+)
+
+func main() {
+	apiKey := os.Getenv("INFURA_API_KEY")
+	if apiKey == "" {
+		log.Fatal("INFURA_API_KEY is required")
+	}
+
+	cfg := monitor.Config{
+		Chains: []monitor.ChainConfig{
+			{
+				ChainID:      1,
+				Name:         "Ethereum",
+				RPCURL:       "https://mainnet.infura.io/v3/" + apiKey,
+				TokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+			},
+		},
+		PollInterval:  30 * time.Second,
+		Confirmations: 12,
+	}
+
+	m, err := monitor.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	m.OnTransfer(func(ctx context.Context, event monitor.TransferEvent) error {
+		log.Printf(
+			"chain=%s from=%s to=%s amount=%s tx=%s block=%d confirmations=%d status=%s",
+			event.ChainName,
+			event.From,
+			event.To,
+			event.Amount,
+			event.TxHash,
+			event.BlockNumber,
+			event.Confirmations,
+			event.Status,
+		)
+		return nil
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := m.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	if err := m.Wait(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`Start` validates the configured chain IDs and token metadata, then returns.
+`Wait` blocks until the context is canceled or `Stop` is called. A minimal
+program can use `m.Start(context.Background())` followed by `m.Wait()`.
+
+Idempotency key: **`ChainID + TxHash + LogIndex`**.
+
+## Multi-chain and shared Infura credits
+
+```go
+cfg := monitor.Config{
+	Chains: []monitor.ChainConfig{
+		{
+			ChainID: 1, Name: "Ethereum",
+			RPCURL:       "https://mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+			Provider:     "infura",
+		},
+		{
+			ChainID: 137, Name: "Polygon",
+			RPCURL:       "https://polygon-mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+			Provider:     "infura",
+		},
+		{
+			ChainID: 42161, Name: "Arbitrum",
+			RPCURL:       "https://arbitrum-mainnet.infura.io/v3/" + apiKey,
+			TokenAddress: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+			Provider:     "infura",
+		},
+	},
+	Providers: map[string]monitor.ProviderConfig{
+		"infura": {
+			RequestsPerSecond: 10,
+			RequestBurst:      5,
+			CreditsPerSecond:  500, // Infura Free; verify your plan.
+			CreditBurst:       500,
+			DefaultCreditCost: 80,
+			CreditCosts: map[string]int{
+				"eth_chainId":          5,
+				"eth_blockNumber":      80,
+				"eth_getBlockByNumber": 80,
+				"eth_call":             80,
+				"eth_getLogs":          255,
+			},
+		},
+	},
+	PollInterval:  30 * time.Second,
+	Confirmations: 12,
+	StaggerDelay:  250 * time.Millisecond,
+}
+```
+
+All three chains share one limiter because they use the same `Provider` key. If
+exactly one entry exists in `Providers`, chains may omit `Provider` and they
+automatically share it. Otherwise, `Provider` is required when more than one
+provider is configured.
+
+A complete runnable example is in
+[`examples/multichain`](examples/multichain/main.go).
+
+## Event fields
+
+`TransferEvent` contains:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ChainID` | `uint64` | EVM chain ID. |
+| `ChainName` | `string` | Configured or preset name. |
+| `TokenAddress` | `common.Address` | USDT contract that emitted the log. |
+| `Symbol` | `string` | On-chain `symbol()` or configured override. |
+| `Decimals` | `uint8` | On-chain `decimals()` or configured override. |
+| `From` | `common.Address` | Sender (zero address possible for mints). |
+| `To` | `common.Address` | Recipient (zero address possible for burns). |
+| `Amount` | `string` | Exact human-readable decimal, e.g. `"1.234567"`. |
+| `RawAmount` | `*big.Int` | Exact base-unit integer, e.g. `1234567`. |
+| `TxHash` | `common.Hash` | Transaction hash. |
+| `BlockNumber` | `uint64` | Block containing the log. |
+| `BlockHash` | `common.Hash` | Canonical block hash at scan time. |
+| `TxIndex` | `uint` | Transaction index in the block. |
+| `LogIndex` | `uint` | Log index in the block. |
+| `Timestamp` | `time.Time` | Block timestamp, UTC. |
+| `Confirmations` | `uint64` | `latestBlock - BlockNumber + 1` at scan time. |
+| `Status` | `EventStatus` | `confirmed` when `Confirmations >= required`; otherwise `pending`. |
+
+`Amount` is built by integer string manipulation. It never goes through
+`float32` or `float64`, so values such as 2^256-1 remain exact. Trailing
+fractional zeros are removed: `1500000` with 6 decimals becomes `"1.5"`, not
+`"1.500000"`.
+
+`EventStatusReorged` is reserved for caller-defined state. The SDK does not
+mutate an already-delivered event; it reports a replacement through `OnReorg`.
+
+## Configuration
+
+`monitor.Config` defaults:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `PollInterval` | `30s` | Target delay between scan cycles. |
+| `Confirmations` | `12` | Required confirmation depth. |
+| `BlockRange` | `50` | Initial `eth_getLogs` range in blocks. |
+| `MinBlockRange` | `1` | Minimum adaptive range. |
+| `MaxBlockRange` | `1000` | Maximum adaptive range. |
+| `GrowThreshold` | `100` | Grow range when a chunk has fewer logs. |
+| `ShrinkThreshold` | `5000` | Halve range when a chunk has more logs. |
+| `ReorgDepth` | `128` | In-memory block-hash history for reorg lookup. |
+| `StaggerDelay` | `250ms` | Per-chain startup offset. |
+| `PollJitter` | `0.1` | Random fraction added to each poll interval. |
+| `RequestTimeout` | `30s` | Timeout for one RPC HTTP attempt. |
+| `Retry` | see below | Transient RPC retry policy. |
+| `CallbackRetry` | see below | Callback retry policy. |
+
+Retry defaults: 6 attempts, 500ms initial delay, 20s maximum delay, multiplier
+2, jitter 0.2. All fields are configurable through `monitor.RetryConfig`.
+
+Token metadata is read from the contract. If a non-standard token cannot
+return `symbol()` or `decimals()`, set `TokenSymbol` and/or `TokenDecimals` in
+`ChainConfig` to skip those calls.
+
+## RPC rate limiting and Infura credits
+
+The limiter has two independent dimensions:
+
+- `RequestsPerSecond` + `RequestBurst` — request count.
+- `CreditsPerSecond` + `CreditBurst` — provider credits, weighted per JSON-RPC
+  method using `CreditCosts` and `DefaultCreditCost`.
+
+Both dimensions are optional. A single `ProviderConfig` is shared by every
+chain whose `ChainConfig.Provider` names it, so concurrent chains cannot
+accidentally exceed one API key's budget. The SDK does **not** hard-code any
+provider quota or credit table.
+
+### Infura costs used in the examples
+
+According to Infura's [credit cost table](https://docs.infura.io/get-started/pricing/credit-cost)
+and [pricing page](https://docs.infura.io/get-started/pricing) consulted on
+2026-11-29:
+
+| Method | Credits |
+|---|---:|
+| `eth_chainId` | 5 |
+| `eth_blockNumber` | 80 |
+| `eth_getBlockByNumber` | 80 |
+| `eth_call` | 80 |
+| `eth_getLogs` | 255 |
+
+Infura Free is **500 credits/second** and 3,000,000 credits/day at that time.
+Verify the current values for your plan; they are configuration, not SDK
+constants. A typical confirmed scan cycle per chain costs at least
+`80 + 80 + 80 + 255 = 495` credits before block-timestamp lookups, so the
+shared limiter matters as soon as more than one chain is active.
+
+`CreditBurst` must be at least the largest configured method cost. If it is
+left at zero, it defaults to `max(CreditsPerSecond, largest method cost)`.
+
+### Adaptive scan behavior
+
+- On startup the scanner reads the latest block and starts at the current safe
+  head (`latest - confirmations + 1`). It does not backfill stopped periods.
+- Each cycle fetches the head once, computes the safe head, and scans only
+  blocks after the in-memory cursor.
+- `eth_getLogs` is called once per chunk for the contract and the Transfer
+  topic. Addresses are never placed in `topics[1]` or `topics[2]`.
+- Range-too-large and too-many-results errors halve the range.
+- HTTP 429 / JSON-RPC `-32005` rate limits trigger exponential backoff; they do
+  **not** shrink the block range.
+- Timestamps are fetched only for blocks that contain matching logs and are
+  cached by block number.
+- Successful low-volume chunks grow the range up to `MaxBlockRange`.
+
+## Confirmations and chain reorganizations
+
+Definitions:
+
+- `Confirmations = latestBlock - BlockNumber + 1` (the event block counts as the
+  first confirmation).
+- Safe head = `latestBlock - requiredConfirmations + 1`.
+- The scanner only asks for logs up to the safe head, so a normal event is
+  delivered only when it already has at least the configured depth.
+- `StatusConfirmed` is therefore never assigned to an event below the required
+  depth. `StatusPending` is a defensive status if a provider/head race produces
+  fewer confirmations.
+
+Reorg handling:
+
+- The scanner remembers the canonical hash of its cursor block.
+- Every cycle it checks that hash. A mismatch means a reorg reached the cursor.
+- It walks back within `ReorgDepth` to find a cached canonical hash, emits
+  `ReorgEvent` through `OnReorg`, resets the cursor, and rescans the canonical
+  range.
+- `ForkBlock` is conservative. If no cached hash is found inside the window,
+  the scanner reports the oldest possible fork and rescans from there.
+- Already-delivered events from the old chain cannot be retracted. Callers must
+  use the reorg notification plus idempotency key to reconcile them.
+- If an `OnReorg` callback is configured and keeps failing, the cursor is not
+  advanced over the unreported reorg; the next cycle retries the notification.
+
+`StatusConfirmed` is **not** a promise of finality. It means the configured
+depth was reached at scan time. Deep reorgs are still possible in principle.
+
+## Delivery guarantees and reliability boundaries
+
+- Delivery is **at least once**. Duplicates are allowed and expected after a
+  callback failure or reorg. Use `ChainID + TxHash + LogIndex` for idempotency.
+- Within one chain, events are delivered in `eth_getLogs` order and callbacks
+  run sequentially. Different chains run concurrently; a slow callback on one
+  chain does not block the others.
+- The cursor advances only after every chunk up to the safe target has been
+  fetched and every matching event has been successfully handled (or skipped
+  as malformed with a diagnostic).
+- A failed callback is retried according to `CallbackRetry`. If all attempts
+  fail, the cursor stays where it was; the next poll retries the same range and
+  may redeliver earlier events in that range. Nothing is silently dropped while
+  the process is alive.
+- The cursor is **in memory only**. On restart, the SDK starts at the then
+  current safe head and does not replay the downtime window. A crash can lose
+  events between the last committed cursor and the new safe head. This SDK does
+  not claim crash-safe, exactly-once delivery.
+- If a process is killed mid-callback, the event may or may not have reached
+  your business logic; idempotency is required.
+- Malformed logs that match the contract/topic but cannot be decoded are logged
+  and skipped rather than wedging the scanner forever. They are also reported
+  on `Errors()` when a Monitor is used.
+
+`Monitor.Errors()` is a buffered, non-blocking diagnostic channel. It is closed
+after `Wait` returns. Configure `Logger` to receive the same diagnostics through
+structured logging.
+
+## Error handling
+
+`Start` returns configuration, connection, chain-ID, and token-metadata errors.
+A chain-ID mismatch wraps `monitor.ErrChainIDMismatch`; an unreadable token
+metadata call wraps `monitor.ErrTokenMetadata`.
+
+At runtime, each scan loop logs and reports errors and continues on the next
+cycle. Public error helpers:
+
+- `rpc.KindOf(err)` returns `rate_limited`, `timeout`, `connection`,
+  `range_too_large`, `unavailable`, `invalid_argument`, `canceled`, or
+  `unknown`.
+- `rpc.IsRetryable(err)`, `rpc.IsRateLimited(err)`,
+  `rpc.IsRangeTooLarge(err)`.
+- `errors.Is(err, rpc.ErrRateLimited)`, and the other sentinel errors.
+
+RPC endpoint URLs are redacted from error messages and logs because they often
+contain API keys.
+
+## Logging
+
+`monitor.Logger` is a small `Debug/Info/Warn/Error` interface. The SDK never
+prints business logs directly. Without a logger, diagnostics are discarded.
+Use `monitor.NewSlogLogger(*slog.Logger)` to adapt the standard library's
+structured logger. A logger must be safe for concurrent use.
+
+## Examples
+
+- [`examples/basic`](examples/basic/main.go) — one chain, signal handling,
+  retries, bounded lifecycle.
+- [`examples/multichain`](examples/multichain/main.go) — Ethereum + Polygon +
+  Arbitrum with one shared Infura credit budget.
+
+Run them with an API key in the environment:
+
+```bash
+export INFURA_API_KEY=your_key_here
+go run ./examples/basic
+go run ./examples/multichain
+```
+
+Never commit API keys. The repository does not contain one.
+
+## Testing
+
+```bash
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+All tests run against a deterministic in-memory JSON-RPC server. A paid RPC
+provider is not required. The suite covers:
+
+- Transfer log decoding and amount formatting (including 2^256-1 and
+  non-6-decimal tokens);
+- chain presets and configuration validation;
+- multi-chain concurrent scanning and shared provider limiters;
+- HTTP 429, JSON-RPC `-32005`, timeouts, 5xx, invalid-parameter and
+  too-many-results classification/retry behavior;
+- callback success, failure, retry, and cursor preservation;
+- reorg detection, notification, conservative reset, and rescan;
+- adaptive range shrink/grow;
+- full mocked-RPC flows through the public API.
+
+## Project layout
+
+```
+.
+├── chain/              verified chain and USDT metadata
+├── parser/             Transfer log decoding and exact amount formatting
+├── rpc/                JSON-RPC client, classification, retry, limiters
+├── internal/testrpc/   deterministic fake JSON-RPC server for tests
+├── examples/           runnable integrations
+├── tests/              black-box public API integration test
+├── monitor.go          public lifecycle and multi-chain orchestration
+├── scanner.go          per-chain scan loop, confirmations, reorg
+├── types.go            public event/handler types
+├── config.go           configuration and defaults
+├── errors.go           public error types
+└── logger.go           Logger interface and slog adapter
+```
+
+The root package is the SDK entry point. `chain`, `parser`, and `rpc` are
+independently usable where helpful; `internal` is not public API.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
