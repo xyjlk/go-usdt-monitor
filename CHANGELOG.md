@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
+### Added
+
+- Per-chain `TimestampMode` override (`ChainConfig.TimestampMode`).
+- `-timestamp-mode auto|block|none` in `cmd/credits-test`.
+- A startup warning when auto mode is used on Polygon/Arbitrum, where Infura's
+  `eth_getLogs` responses do not include `blockTimestamp`.
+
+### Docs
+
+- Clarified that the v0.1.4 `blockTimestamp` optimization applies to Ethereum
+  and Tron, but Infura omits the field on Polygon and Arbitrum. On those chains,
+  `auto` falls back to header timestamps; use `TimestampNone` to eliminate them.
+
 ## [0.1.4] - 2026-11-30
 
 ### Fixed
@@ -108,7 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...v0.1.2

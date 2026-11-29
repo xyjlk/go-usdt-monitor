@@ -73,10 +73,14 @@ type Stats struct {
 	AvailableCredits           int
 	WindowByChain              map[uint64]int
 	WindowByMethod             map[string]int
+	WindowCallsByChain         map[uint64]int
+	WindowCallsByMethod        map[string]int
 	TotalCredits               int64
 	TotalRequests              int64
 	TotalByChain               map[uint64]int64
 	TotalByMethod              map[string]int64
+	TotalCallsByChain          map[uint64]int64
+	TotalCallsByMethod         map[string]int64
 	Waits                      int64
 	TotalWait                  time.Duration
 	LastWait                   time.Duration
@@ -114,11 +118,13 @@ type creditWindow struct {
 	now    func() time.Time
 	sleep  func(context.Context, time.Duration) error
 
-	charges       []creditCharge
-	totalCredits  int64
-	totalRequests int64
-	totalByChain  map[uint64]int64
-	totalByMethod map[string]int64
+	charges            []creditCharge
+	totalCredits       int64
+	totalRequests      int64
+	totalByChain       map[uint64]int64
+	totalByMethod      map[string]int64
+	totalCallsByChain  map[uint64]int64
+	totalCallsByMethod map[string]int64
 
 	waits     int64
 	totalWait time.Duration
@@ -127,12 +133,14 @@ type creditWindow struct {
 
 func newCreditWindow(limit int, window time.Duration) *creditWindow {
 	return &creditWindow{
-		limit:         limit,
-		window:        window,
-		now:           time.Now,
-		sleep:         sleepContext,
-		totalByChain:  make(map[uint64]int64),
-		totalByMethod: make(map[string]int64),
+		limit:              limit,
+		window:             window,
+		now:                time.Now,
+		sleep:              sleepContext,
+		totalByChain:       make(map[uint64]int64),
+		totalByMethod:      make(map[string]int64),
+		totalCallsByChain:  make(map[uint64]int64),
+		totalCallsByMethod: make(map[string]int64),
 	}
 }
 
@@ -161,6 +169,12 @@ func (w *creditWindow) wait(ctx context.Context, chainID uint64, method string, 
 				if w.totalByMethod == nil {
 					w.totalByMethod = make(map[string]int64)
 				}
+				if w.totalCallsByChain == nil {
+					w.totalCallsByChain = make(map[uint64]int64)
+				}
+				if w.totalCallsByMethod == nil {
+					w.totalCallsByMethod = make(map[string]int64)
+				}
 				w.charges = append(w.charges, creditCharge{
 					at:      now,
 					chainID: chainID,
@@ -170,6 +184,8 @@ func (w *creditWindow) wait(ctx context.Context, chainID uint64, method string, 
 				w.totalCredits += int64(cost)
 				w.totalByChain[chainID] += int64(cost)
 				w.totalByMethod[method] += int64(cost)
+				w.totalCallsByChain[chainID]++
+				w.totalCallsByMethod[method]++
 			}
 			w.totalRequests++
 			w.mu.Unlock()
@@ -228,28 +244,40 @@ func (w *creditWindow) Stats() Stats {
 	used := w.usedLocked()
 
 	stats := Stats{
-		WindowLimit:      w.limit,
-		WindowCredits:    used,
-		AvailableCredits: w.limit - used,
-		WindowByChain:    make(map[uint64]int),
-		WindowByMethod:   make(map[string]int),
-		TotalCredits:     w.totalCredits,
-		TotalRequests:    w.totalRequests,
-		TotalByChain:     make(map[uint64]int64, len(w.totalByChain)),
-		TotalByMethod:    make(map[string]int64, len(w.totalByMethod)),
-		Waits:            w.waits,
-		TotalWait:        w.totalWait,
-		LastWait:         w.lastWait,
+		WindowLimit:         w.limit,
+		WindowCredits:       used,
+		AvailableCredits:    w.limit - used,
+		WindowByChain:       make(map[uint64]int),
+		WindowByMethod:      make(map[string]int),
+		WindowCallsByChain:  make(map[uint64]int),
+		WindowCallsByMethod: make(map[string]int),
+		TotalCredits:        w.totalCredits,
+		TotalRequests:       w.totalRequests,
+		TotalByChain:        make(map[uint64]int64, len(w.totalByChain)),
+		TotalByMethod:       make(map[string]int64, len(w.totalByMethod)),
+		TotalCallsByChain:   make(map[uint64]int64, len(w.totalCallsByChain)),
+		TotalCallsByMethod:  make(map[string]int64, len(w.totalCallsByMethod)),
+		Waits:               w.waits,
+		TotalWait:           w.totalWait,
+		LastWait:            w.lastWait,
 	}
 	for _, charge := range w.charges {
 		stats.WindowByChain[charge.chainID] += charge.cost
 		stats.WindowByMethod[charge.method] += charge.cost
+		stats.WindowCallsByChain[charge.chainID]++
+		stats.WindowCallsByMethod[charge.method]++
 	}
 	for chainID, credits := range w.totalByChain {
 		stats.TotalByChain[chainID] = credits
 	}
 	for method, credits := range w.totalByMethod {
 		stats.TotalByMethod[method] = credits
+	}
+	for chainID, calls := range w.totalCallsByChain {
+		stats.TotalCallsByChain[chainID] = calls
+	}
+	for method, calls := range w.totalCallsByMethod {
+		stats.TotalCallsByMethod[method] = calls
 	}
 	return stats
 }
@@ -442,18 +470,26 @@ func (l *providerLimiter) Stats() Stats {
 		stats.AvailableCredits = windowStats.AvailableCredits
 		stats.WindowByChain = windowStats.WindowByChain
 		stats.WindowByMethod = windowStats.WindowByMethod
+		stats.WindowCallsByChain = windowStats.WindowCallsByChain
+		stats.WindowCallsByMethod = windowStats.WindowCallsByMethod
 		stats.TotalCredits = windowStats.TotalCredits
 		stats.TotalRequests = windowStats.TotalRequests
 		stats.TotalByChain = windowStats.TotalByChain
 		stats.TotalByMethod = windowStats.TotalByMethod
+		stats.TotalCallsByChain = windowStats.TotalCallsByChain
+		stats.TotalCallsByMethod = windowStats.TotalCallsByMethod
 		stats.Waits = windowStats.Waits
 		stats.TotalWait = windowStats.TotalWait
 		stats.LastWait = windowStats.LastWait
 	} else {
 		stats.WindowByChain = make(map[uint64]int)
 		stats.WindowByMethod = make(map[string]int)
+		stats.WindowCallsByChain = make(map[uint64]int)
+		stats.WindowCallsByMethod = make(map[string]int)
 		stats.TotalByChain = make(map[uint64]int64)
 		stats.TotalByMethod = make(map[string]int64)
+		stats.TotalCallsByChain = make(map[uint64]int64)
+		stats.TotalCallsByMethod = make(map[string]int64)
 	}
 
 	l.rateMu.Lock()

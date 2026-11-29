@@ -41,6 +41,9 @@ type ChainConfig struct {
 	TokenSymbol string
 	// TokenDecimals optionally overrides on-chain decimals() detection.
 	TokenDecimals *uint8
+	// TimestampMode optionally overrides Config.TimestampMode for this chain.
+	// Empty inherits the global setting.
+	TimestampMode TimestampMode
 }
 
 // TimestampMode controls how block timestamps are resolved for events.
@@ -133,6 +136,7 @@ type chainSpec struct {
 	provider string
 	symbol   string
 	decimals *uint8
+	mode     TimestampMode
 }
 
 type runtimeConfig struct {
@@ -339,6 +343,19 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 			decimals = &value
 		}
 
+		mode := chainCfg.TimestampMode
+		if mode == "" {
+			mode = timestampMode
+		}
+		switch mode {
+		case TimestampAuto, TimestampBlock, TimestampNone:
+		default:
+			return nil, &ConfigError{
+				Field: fmt.Sprintf("Chains[%d].TimestampMode", i),
+				Err:   fmt.Errorf("must be auto, block, or none"),
+			}
+		}
+
 		chains = append(chains, chainSpec{
 			chainID:  chainCfg.ChainID,
 			name:     name,
@@ -347,6 +364,7 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 			provider: provider,
 			symbol:   chainCfg.TokenSymbol,
 			decimals: decimals,
+			mode:     mode,
 		})
 	}
 

@@ -50,6 +50,7 @@ type cliOptions struct {
 	maxRange   uint64
 	logLevel   slog.Level
 	plain      bool
+	timestamp  monitor.TimestampMode
 }
 
 func main() {
@@ -74,6 +75,17 @@ func main() {
 		logger = newChannelLogger(opts.logLevel, logCh)
 	} else {
 		logger = newPlainLogger(opts.logLevel)
+	}
+
+	if opts.timestamp == monitor.TimestampAuto {
+		for _, endpoint := range endpoints {
+			if endpoint.info.ChainID == 137 || endpoint.info.ChainID == 42161 {
+				msg := "Infura does not include blockTimestamp on Polygon/Arbitrum; auto will fetch eth_getBlockByNumber for exact timestamps. Use -timestamp-mode none to avoid those calls."
+				fmt.Fprintln(os.Stderr, "note: "+msg)
+				logger.Warn(msg, "chains", "polygon/arbitrum", "timestamp_mode", "auto")
+				break
+			}
+		}
 	}
 
 	m, err := monitor.New(buildConfig(opts, endpoints, logger))
@@ -135,6 +147,7 @@ func main() {
 func parseOptions() (cliOptions, error) {
 	var opts cliOptions
 	var logLevel string
+	var timestampMode string
 	fs := flag.NewFlagSet("credits-test", flag.ContinueOnError)
 	fs.StringVar(&opts.apiKey, "apikey", "", "Infura API key (default: INFURA_API_KEY; if empty, prompt)")
 	fs.DurationVar(&opts.poll, "poll", 10*time.Second, "scan poll interval")
@@ -149,6 +162,7 @@ func parseOptions() (cliOptions, error) {
 	fs.Uint64Var(&opts.blockRange, "block-range", 50, "initial eth_getLogs range")
 	fs.Uint64Var(&opts.maxRange, "max-block-range", 1000, "maximum adaptive range")
 	fs.StringVar(&logLevel, "log-level", "info", "debug, info, warn, or error")
+	fs.StringVar(&timestampMode, "timestamp-mode", "auto", "auto, block, or none: how event timestamps are resolved")
 	fs.BoolVar(&opts.plain, "plain", false, "disable the TUI and print a plain dashboard")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return opts, err
@@ -183,6 +197,12 @@ func parseOptions() (cliOptions, error) {
 	}
 	if err := opts.logLevel.UnmarshalText([]byte(logLevel)); err != nil {
 		return opts, fmt.Errorf("invalid -log-level %q", logLevel)
+	}
+	opts.timestamp = monitor.TimestampMode(timestampMode)
+	switch opts.timestamp {
+	case monitor.TimestampAuto, monitor.TimestampBlock, monitor.TimestampNone:
+	default:
+		return opts, fmt.Errorf("invalid -timestamp-mode %q (use auto, block, or none)", timestampMode)
 	}
 	return opts, nil
 }
@@ -253,6 +273,7 @@ func buildConfig(opts cliOptions, endpoints []chainEndpoint, logger monitor.Logg
 		},
 		PollInterval:   opts.poll,
 		Confirmations:  opts.confirm,
+		TimestampMode:  opts.timestamp,
 		BlockRange:     opts.blockRange,
 		MinBlockRange:  1,
 		MaxBlockRange:  opts.maxRange,

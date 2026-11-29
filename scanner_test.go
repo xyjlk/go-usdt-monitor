@@ -354,6 +354,7 @@ func newTestScanner(t *testing.T, f *fakeChain, sink *eventSink, cfg *runtimeCon
 		rpcURL:  "http://example.invalid",
 		token:   f.token,
 		symbol:  "",
+		mode:    cfg.timestampMode,
 	}
 	s := newChainScanner(spec, f, cfg, 0, sink.transfer, sink.reorg)
 	if err := s.init(context.Background()); err != nil {

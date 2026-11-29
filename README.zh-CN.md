@@ -268,7 +268,7 @@ Tron 事件的 `From` / `To` 同样为 20 字节地址；可用
 | `MinBlockRange` / `MaxBlockRange` | `1` / `1000` | 自适应范围边界 |
 | `GrowThreshold` / `ShrinkThreshold` | `100` / `5000` | 范围内日志数阈值 |
 | `ReorgDepth` | `128` | 内存中用于重组回溯的区块哈希范围 |
-| `TimestampMode` | `auto` | `auto` 使用日志 `blockTimestamp`；`block` 总是查区块头；`none` 不查区块头 |
+| `TimestampMode` | `auto` | `auto` 使用日志 `blockTimestamp`；`block` 总是查区块头；`none` 不查区块头。可用 `ChainConfig.TimestampMode` 按链覆盖 |
 | `StaggerDelay` | `250ms` | 多链启动错峰 |
 | `PollJitter` | `0.1` | 轮询随机抖动比例 |
 | `RequestTimeout` | `30s` | 单次 RPC HTTP 超时 |
@@ -277,6 +277,13 @@ Tron 事件的 `From` / `To` 同样为 20 字节地址；可用
 
 所有重试次数、初始/最大等待时间、倍率、抖动均可配置。非标准代币可通过
 `TokenSymbol` / `TokenDecimals` 跳过元数据 RPC。
+
+对于 Polygon / Arbitrum 等不返回 `blockTimestamp` 的 Provider，可按链关闭时间戳
+区块头：
+
+```go
+cfg.Chains[1].TimestampMode = monitor.TimestampNone // event.Timestamp 可能为零值
+```
 
 ## RPC 限流与 Infura Credits
 
@@ -309,7 +316,8 @@ Infura 官网为准。现在每条链一轮扫描约消耗
 `80 (blockNumber) + 80 (目标区块头) + 255 (getLogs) + 80 (重组检查) = 495`
 Credits，额外的区块范围只会增加 `eth_getLogs`。旧版本还会为每个有日志的区块调用
 一次 80 Credits 的时间戳区块头；v0.1.4 在 Infura / Tron 上改用 `eth_getLogs`
-返回的 `blockTimestamp`，不再产生这部分开销。
+返回的 `blockTimestamp`，不再产生这部分开销。Infura 的 Polygon / Arbitrum 不返回
+该字段；如果不需要时间戳，可设置 `TimestampMode: none` 跳过回退查询。
 
 `CreditBurst` 仅保留用于向后兼容并做校验；实际调度由滚动窗口和平滑限速决定。
 新代码应使用 `CreditWindow` 和 `CreditSafetyFactor`。
@@ -370,13 +378,25 @@ go run ./cmd/credits-test \
   -duration 2m \
   -credits 500 \
   -safety 0.8 \
-  -window 1s
+  -window 1s \
+  -timestamp-mode auto
+```
+
+不需要 L2 事件时间戳时：
+
+```bash
+go run ./cmd/credits-test -timestamp-mode none -poll 10s -duration 2m
 ```
 
 令牌桶按 `-window` 参数刷新。`q`、`Esc`、`Ctrl+C` 退出，`r` 立即刷新。使用
 `-log-level debug` 可以把每个被放行 RPC 请求及其 Credits 成本写入日志面板。界面
 使用 Bubble Tea 和 Lip Gloss 构建。如果 stdout 不是终端，程序自动回退为纯文本
 面板；也可用 `-plain` 强制纯文本。
+
+重要：Infura 的 `eth_getLogs` 在 Ethereum 上返回 `blockTimestamp`，但在 Polygon /
+Arbitrum 上**不返回**。默认 `-timestamp-mode auto` 为了精确时间戳会在这些 L2 上
+回退到 `eth_getBlockByNumber`。如果不需要事件时间戳，使用
+`-timestamp-mode none` 可以消除这些区块头调用：
 
 显示内容：
 
@@ -421,9 +441,11 @@ go run ./cmd/credits-test \
 - 每轮只查询游标之后、安全高度之前的区块。
 - 成功处理完整个目标范围后才推进游标。
 - 查询范围过大或返回日志过多时自动减半；429 / `-32005` 只退避，不缩小区块范围。
-- 优先使用 Provider 在 `eth_getLogs` 中返回的 `blockTimestamp`，因此 Infura /
-  Tron 不再为每个有日志的区块额外调用一次 `eth_getBlockByNumber`。
-  `TimestampMode: block` 可恢复旧行为；`TimestampMode: none` 完全跳过时间戳区块头。
+- 优先使用 Provider 在 `eth_getLogs` 中返回的 `blockTimestamp`。Infura 在
+  Ethereum 上返回，Tron 也返回，因此这些链不再为每个有日志的区块额外调用
+  `eth_getBlockByNumber`。Infura 的 Polygon / Arbitrum **不返回**该字段，
+  `auto` 会回退到区块头；`block` 强制查头，`none` 不回退、缺失时 Timestamp
+  为零值。
 - 其余 `eth_getBlockByNumber` 仅用于：每轮一次目标安全区块哈希、每轮一次游标重组
   检查，以及 Provider 不返回 `blockTimestamp` 时的兜底时间戳。
 - 日志很少时逐步扩大范围，最大到 `MaxBlockRange`。

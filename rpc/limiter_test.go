@@ -80,6 +80,12 @@ func TestCreditWindowStatsByChainAndMethod(t *testing.T) {
 	if stats.WindowByMethod["eth_call"] != 80 || stats.WindowByMethod["eth_getLogs"] != 255 {
 		t.Fatalf("WindowByMethod = %#v", stats.WindowByMethod)
 	}
+	if stats.WindowCallsByMethod["eth_call"] != 1 || stats.WindowCallsByMethod["eth_getLogs"] != 1 {
+		t.Fatalf("WindowCallsByMethod = %#v", stats.WindowCallsByMethod)
+	}
+	if stats.TotalCallsByMethod["eth_call"] != 1 || stats.TotalCallsByMethod["eth_getLogs"] != 1 {
+		t.Fatalf("TotalCallsByMethod = %#v", stats.TotalCallsByMethod)
+	}
 	if stats.TotalCredits != 335 || stats.TotalRequests != 2 {
 		t.Fatalf("totals = credits %d requests %d", stats.TotalCredits, stats.TotalRequests)
 	}

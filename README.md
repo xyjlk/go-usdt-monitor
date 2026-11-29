@@ -342,7 +342,7 @@ mutate an already-delivered event; it reports a replacement through `OnReorg`.
 | `GrowThreshold` | `100` | Grow range when a chunk has fewer logs. |
 | `ShrinkThreshold` | `5000` | Halve range when a chunk has more logs. |
 | `ReorgDepth` | `128` | In-memory block-hash history for reorg lookup. |
-| `TimestampMode` | `auto` | `auto` uses log `blockTimestamp`; `block` always fetches headers; `none` skips headers. |
+| `TimestampMode` | `auto` | `auto` uses log `blockTimestamp`; `block` always fetches headers; `none` skips headers. Override per chain with `ChainConfig.TimestampMode`. |
 | `StaggerDelay` | `250ms` | Per-chain startup offset. |
 | `PollJitter` | `0.1` | Random fraction added to each poll interval. |
 | `RequestTimeout` | `30s` | Timeout for one RPC HTTP attempt. |
@@ -355,6 +355,13 @@ Retry defaults: 6 attempts, 500ms initial delay, 20s maximum delay, multiplier
 Token metadata is read from the contract. If a non-standard token cannot
 return `symbol()` or `decimals()`, set `TokenSymbol` and/or `TokenDecimals` in
 `ChainConfig` to skip those calls.
+
+To eliminate per-block timestamp headers on providers such as Polygon/Arbitrum
+that omit `blockTimestamp`, override the mode for those chains:
+
+```go
+cfg.Chains[1].TimestampMode = monitor.TimestampNone // event.Timestamp may be zero
+```
 
 ## RPC rate limiting and Infura credits
 
@@ -397,7 +404,9 @@ constants. A typical scan cycle per chain now costs approximately
 `80 (blockNumber) + 80 (target header) + 255 (getLogs) + 80 (reorg check) = 495`
 credits, plus one `eth_getLogs` per extra chunk. Previously, each block with
 logs also triggered an 80-credit timestamp header; v0.1.4 removes that cost on
-Infura and Tron by reading the `blockTimestamp` returned by `eth_getLogs`.
+Infura Ethereum and Tron by reading the `blockTimestamp` returned by
+`eth_getLogs`. Infura Polygon/Arbitrum omit that field, so use
+`TimestampMode: none` if timestamps are not required.
 
 `CreditBurst` is retained for backward compatibility and is validated, but the
 rolling window and smoothing determine actual scheduling. New code should set
@@ -470,7 +479,14 @@ go run ./cmd/credits-test \
   -duration 2m \
   -credits 500 \
   -safety 0.8 \
-  -window 1s
+  -window 1s \
+  -timestamp-mode auto
+```
+
+Use `-timestamp-mode none` to measure the log-only cost on Polygon/Arbitrum:
+
+```bash
+go run ./cmd/credits-test -timestamp-mode none -poll 10s -duration 2m
 ```
 
 The bucket refreshes at the `-window` interval. `q`, `Esc`, or `Ctrl+C` quits,
@@ -478,6 +494,12 @@ and `r` forces an immediate refresh. Use `-log-level debug` to stream every
 admitted RPC request and its credit cost into the log panel. The TUI is built
 with Bubble Tea and Lip Gloss. If stdout is not a terminal, the program
 automatically falls back to a plain dashboard; `-plain` forces that mode.
+
+Important for Polygon/Arbitrum: Infura returns `blockTimestamp` in
+`eth_getLogs` on Ethereum, but **not** on Polygon or Arbitrum. With the default
+`-timestamp-mode auto`, exact timestamps on those two chains therefore fall back
+to `eth_getBlockByNumber`. Use `-timestamp-mode none` if you do not need event
+timestamps and want to eliminate those header calls:
 
 The display includes:
 
@@ -534,10 +556,12 @@ client-side range shrinking will fix a key-side limit.
 - Range-too-large and too-many-results errors halve the range.
 - HTTP 429 / JSON-RPC `-32005` rate limits trigger exponential backoff; they do
   **not** shrink the block range.
-- Provider log timestamps (`blockTimestamp`) are used when available, so no
-  per-block header request is needed on Infura or Tron. `TimestampMode: block`
-  restores the older per-block `eth_getBlockByNumber` behavior; `TimestampMode:
-  none` avoids those requests entirely.
+- Provider log timestamps (`blockTimestamp`) are used when available. Infura
+  supplies it on Ethereum, and Tron does too, so those chains avoid per-block
+  header requests. Infura omits it on Polygon and Arbitrum; `auto` falls back
+  to `eth_getBlockByNumber` there. `TimestampMode: block` always fetches
+  headers; `TimestampMode: none` avoids the fallback and leaves `Timestamp`
+  zero when the provider has no log timestamp.
 - `eth_getBlockByNumber` is otherwise used only for the target safe-head hash
   (one call per poll) and the cursor reorg check (one call per poll), with a
   fallback timestamp lookup only when the provider omits `blockTimestamp`.

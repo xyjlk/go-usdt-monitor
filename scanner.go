@@ -269,7 +269,7 @@ func (s *chainScanner) poll(ctx context.Context) error {
 	// Reuse the target header for timestamp resolution when a matching log is
 	// in this range; this avoids a duplicate header call. TimestampNone keeps
 	// timestamps empty unless the provider supplies blockTimestamp.
-	if s.cfg.timestampMode != TimestampNone {
+	if s.spec.mode != TimestampNone {
 		s.timestampCache[target] = cachedBlock{hash: targetHeader.Hash, time: targetHeader.Time}
 	}
 
@@ -386,9 +386,9 @@ func (s *chainScanner) handleLogs(ctx context.Context, logs []rpc.Log, from, to,
 			continue
 		}
 
-		useHeader := s.cfg.timestampMode == TimestampBlock ||
-			(s.cfg.timestampMode == TimestampAuto && !meta.hasTime)
-		if s.cfg.timestampMode == TimestampNone && !meta.hasTime {
+		useHeader := s.spec.mode == TimestampBlock ||
+			(s.spec.mode == TimestampAuto && !meta.hasTime)
+		if s.spec.mode == TimestampNone && !meta.hasTime {
 			meta.timestamp = time.Time{}
 			meta.hasTime = true
 		}

@@ -238,3 +238,19 @@ func TestNormalizeConfigAcceptsTronBase58Token(t *testing.T) {
 		t.Fatalf("token = %s, want %s", got.chains[0].token, want)
 	}
 }
+
+func TestNormalizeConfigPerChainTimestampMode(t *testing.T) {
+	cfg := validConfig()
+	cfg.TimestampMode = TimestampBlock
+	cfg.Chains[0].TimestampMode = TimestampNone
+	got, err := normalizeConfig(cfg)
+	if err != nil {
+		t.Fatalf("normalizeConfig() error = %v", err)
+	}
+	if got.chains[0].mode != TimestampNone {
+		t.Fatalf("chain timestamp mode = %q, want none", got.chains[0].mode)
+	}
+	if got.timestampMode != TimestampBlock {
+		t.Fatalf("global timestamp mode = %q, want block", got.timestampMode)
+	}
+}

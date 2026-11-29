@@ -56,6 +56,7 @@ func printPlainStats(m *monitor.Monitor, transfers int64) {
 	}
 	if len(stats.WindowByMethod) > 0 {
 		fmt.Printf("          methods %s\n", formatMethodMap(stats.WindowByMethod))
+		fmt.Printf("          calls   %s\n", formatMethodCallMap(stats.WindowCallsByMethod))
 	}
 	if stats.RateLimitEvents > 0 {
 		fmt.Printf("          last429 chain=%d method=%s local=%d/%d\n",

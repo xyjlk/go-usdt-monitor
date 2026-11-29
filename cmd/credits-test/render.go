@@ -41,8 +41,8 @@ func renderHeader(m uiModel, width int) string {
 	if names == "" {
 		names = fmt.Sprintf("%d chains", len(m.chainNames))
 	}
-	line2Text := fmt.Sprintf("%s · poll %s · refresh %s · log %s",
-		names, m.poll, m.refresh, levelLabel(m.logLevel))
+	line2Text := fmt.Sprintf("%s · poll %s · refresh %s · ts %s · log %s",
+		names, m.poll, m.refresh, m.timestamp, levelLabel(m.logLevel))
 	line2 := mutedStyle.Render(truncatePlain(line2Text, maxInt(20, width-8)))
 	content := line1 + "\n" + line2
 	return panelStyle(width).BorderForeground(accentColor).Render(content)
@@ -153,9 +153,10 @@ func renderMetricsPanel(m uiModel, width int) string {
 		fmt.Sprintf("%s %s", labelStyle.Render("LAST WAIT"), valueStyle.Render(stats.LastWait.String())),
 	}, "\n")
 
-	breakdown := fmt.Sprintf("%s %s\n%s %s",
+	breakdown := fmt.Sprintf("%s %s\n%s %s\n%s %s",
 		labelStyle.Render("BY CHAIN"), valueStyle.Render(formatChainMap(stats.WindowByChain)),
 		labelStyle.Render("BY METHOD"), valueStyle.Render(formatMethodMap(stats.WindowByMethod)),
+		labelStyle.Render("BY CALLS"), valueStyle.Render(formatMethodCallMap(stats.WindowCallsByMethod)),
 	)
 	if len(stats.WindowByMethod) == 0 {
 		breakdown = labelStyle.Render("No credits consumed in the current window.")
@@ -375,6 +376,19 @@ func formatMethodMap(values map[string]int) string {
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
 		parts = append(parts, fmt.Sprintf("%s=%s", key, formatInt(int64(values[key]))))
+	}
+	return strings.Join(parts, "  ")
+}
+
+func formatMethodCallMap(values map[string]int) string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", key, values[key]))
 	}
 	return strings.Join(parts, "  ")
 }

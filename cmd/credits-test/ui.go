@@ -25,6 +25,7 @@ type uiModel struct {
 	poll       time.Duration
 	chainNames []string
 	logLevel   slog.Level
+	timestamp  monitor.TimestampMode
 
 	width  int
 	height int
@@ -51,6 +52,7 @@ func newUIModel(
 		poll:       opts.poll,
 		chainNames: chainNames,
 		logLevel:   opts.logLevel,
+		timestamp:  opts.timestamp,
 	}
 }
 

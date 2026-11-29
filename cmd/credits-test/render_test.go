@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	monitor "github.com/xyjlk/go-usdt-monitor"
 	"github.com/xyjlk/go-usdt-monitor/rpc"
 )
 
@@ -20,6 +21,7 @@ func sampleModel() uiModel {
 		window:     time.Second,
 		poll:       10 * time.Second,
 		chainNames: []string{"Ethereum", "Polygon", "Arbitrum"},
+		timestamp:  monitor.TimestampAuto,
 		width:      120,
 		height:     40,
 		stats: map[string]rpc.Stats{
@@ -34,6 +36,7 @@ func sampleModel() uiModel {
 				AvailableCredits:           65,
 				WindowByChain:              map[uint64]int{1: 80, 137: 255},
 				WindowByMethod:             map[string]int{"eth_getLogs": 255, "eth_getBlockByNumber": 80},
+				WindowCallsByMethod:        map[string]int{"eth_getLogs": 1, "eth_getBlockByNumber": 1},
 				TotalCredits:               17_520,
 				TotalRequests:              189,
 				Waits:                      194,
@@ -64,6 +67,7 @@ func TestDashboardRendersTokenBucketAndMetrics(t *testing.T) {
 		"335 / 400",
 		"17,520",
 		"BY CHAIN",
+		"BY CALLS",
 		"eth_getLogs=255",
 		"LIVE LOG",
 		"429",
