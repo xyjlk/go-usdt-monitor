@@ -69,6 +69,26 @@ func (m *Monitor) Errors() <-chan error {
 	return m.errors
 }
 
+// LimiterStats returns a snapshot of provider credit/request limiter usage,
+// keyed by provider name. It is intended for diagnostics and monitoring. The
+// returned maps are copies.
+func (m *Monitor) LimiterStats() map[string]rpc.Stats {
+	m.mu.Lock()
+	limiters := make(map[string]rpc.Limiter, len(m.limiters))
+	for name, limiter := range m.limiters {
+		limiters[name] = limiter
+	}
+	m.mu.Unlock()
+
+	stats := make(map[string]rpc.Stats, len(limiters))
+	for name, limiter := range limiters {
+		if provider, ok := limiter.(rpc.StatsProvider); ok {
+			stats[name] = provider.Stats()
+		}
+	}
+	return stats
+}
+
 // Start validates connectivity and chain metadata, then starts one scan loop
 // per chain. It returns after the loops are started and does not block.
 //
@@ -111,6 +131,7 @@ func (m *Monitor) Start(ctx context.Context) error {
 		m.mu.Unlock()
 	}
 
+	limiters := make(map[string]rpc.Limiter)
 	for name, provider := range m.cfg.providers {
 		limiter, err := rpc.NewProviderLimiter(provider)
 		if err != nil {
@@ -118,7 +139,7 @@ func (m *Monitor) Start(ctx context.Context) error {
 			return &ConfigError{Field: "Providers." + name, Err: err}
 		}
 		if limiter != nil {
-			m.limiters[name] = limiter
+			limiters[name] = limiter
 		}
 	}
 
@@ -129,7 +150,7 @@ func (m *Monitor) Start(ctx context.Context) error {
 			Retry:          m.cfg.retry,
 			RequestTimeout: m.cfg.requestTimeout,
 			HTTPClient:     m.cfg.httpClient,
-			Limiter:        m.limiters[spec.provider],
+			Limiter:        limiters[spec.provider],
 			Logger:         m.cfg.logger,
 		})
 		if err != nil {
@@ -156,6 +177,7 @@ func (m *Monitor) Start(ctx context.Context) error {
 	}
 
 	m.mu.Lock()
+	m.limiters = limiters
 	m.started = true
 	m.starting = false
 	m.wg.Add(len(m.scanners))

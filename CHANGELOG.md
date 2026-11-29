@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-30
+
+### Fixed
+
+- Replaced the bursty credit token bucket with a strict rolling-window limiter.
+  The previous 500-credit burst could spend a full second's allowance instantly
+  and then refill during the same wall-clock second, causing unexpected
+  provider HTTP 429 responses even when the daily quota was far from exhausted.
+- Added a default 20% credit safety margin (`CreditSafetyFactor: 0.8`) and
+  smooth request pacing at the effective credit rate.
+- Added exact per-chain/per-method credit accounting and the most recent 429
+  snapshot to limiter diagnostics.
+
+### Added
+
+- `CreditWindow` and `CreditSafetyFactor` provider settings.
+- `Monitor.LimiterStats()` with rolling-window, total, wait, and rate-limit
+  diagnostics.
+- `cmd/credits-test`, a live diagnostics program that accepts an API key and
+  polling interval and distinguishes local credit overspend from key-side or
+  shared-key 429s.
+- Documentation explaining why a token-bucket burst is unsafe for Infura's
+  credits-per-second limit.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
@@ -29,5 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/xyjlk/go-usdt-monitor/releases/tag/v0.1.0

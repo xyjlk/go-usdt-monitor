@@ -317,10 +317,8 @@ func (c *Client) call(ctx context.Context, method string, result any, args ...an
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.limiter != nil {
-		if err := c.limiter.Wait(ctx, method); err != nil {
-			return err
-		}
+	if err := c.waitLimiter(ctx, method); err != nil {
+		return err
 	}
 
 	var lastErr error
@@ -342,6 +340,10 @@ func (c *Client) call(ctx context.Context, method string, result any, args ...an
 		}
 		lastErr = classified
 
+		if classified.Kind == KindRateLimited {
+			c.reportRateLimit(classified)
+		}
+
 		if !classified.Retryable || attempt == c.retry.MaxAttempts {
 			return lastErr
 		}
@@ -359,13 +361,63 @@ func (c *Client) call(ctx context.Context, method string, result any, args ...an
 		if err := sleepContext(ctx, delay); err != nil {
 			return err
 		}
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx, method); err != nil {
-				return err
-			}
+		if err := c.waitLimiter(ctx, method); err != nil {
+			return err
 		}
 	}
 	return lastErr
+}
+
+func (c *Client) waitLimiter(ctx context.Context, method string) error {
+	if c.limiter == nil {
+		return nil
+	}
+	if err := c.limiter.Wait(ctx, c.chainID, method); err != nil {
+		return err
+	}
+	if statsProvider, ok := c.limiter.(StatsProvider); ok {
+		stats := statsProvider.Stats()
+		c.logger.Debug("rpc request admitted by limiter",
+			"chain_id", c.chainID,
+			"method", method,
+			"cost", statsProvider.Cost(method),
+			"window_credits", stats.WindowCredits,
+			"window_limit", stats.WindowLimit,
+			"available_credits", stats.AvailableCredits,
+			"effective_credits_per_second", stats.EffectiveCreditsPerSecond,
+			"window_by_chain", stats.WindowByChain,
+			"window_by_method", stats.WindowByMethod,
+		)
+	}
+	return nil
+}
+
+func (c *Client) reportRateLimit(rpcErr *Error) {
+	if c.limiter == nil {
+		return
+	}
+	if recorder, ok := c.limiter.(RateLimitRecorder); ok {
+		recorder.RecordRateLimit(c.chainID, rpcErr.Method)
+	}
+	statsProvider, ok := c.limiter.(StatsProvider)
+	if !ok {
+		return
+	}
+	stats := statsProvider.Stats()
+	diagnosis := "local credit window is below the configured budget; suspect another process using the same API key, a Dashboard key limit, or a plan quota lower than configured"
+	if stats.WindowLimit > 0 && stats.WindowCredits >= stats.WindowLimit {
+		diagnosis = "local credit window is saturated; the provider may enforce a stricter window/burst or the configured allowance is too high"
+	}
+	c.logger.Warn("provider rate limit (HTTP 429 / -32005)",
+		"chain_id", c.chainID,
+		"method", rpcErr.Method,
+		"local_window_credits", stats.WindowCredits,
+		"local_window_limit", stats.WindowLimit,
+		"local_window_by_chain", stats.WindowByChain,
+		"local_window_by_method", stats.WindowByMethod,
+		"rate_limit_events", stats.RateLimitEvents,
+		"diagnosis", diagnosis,
+	)
 }
 
 func backoff(cfg RetryConfig, attempt int) time.Duration {

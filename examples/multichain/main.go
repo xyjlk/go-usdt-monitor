@@ -58,11 +58,12 @@ func main() {
 			"infura": {
 				RequestsPerSecond: 10,
 				RequestBurst:      5,
-				// Shared by all three chains. Infura Free allows 500
-				// credits/second; verify the current limits for your plan.
-				CreditsPerSecond:  500,
-				CreditBurst:       500,
-				DefaultCreditCost: 80,
+				// Infura Free allows 500 credits/second. The SDK keeps 20%
+				// headroom and enforces a strict rolling one-second window.
+				CreditsPerSecond:   500,
+				CreditWindow:       time.Second,
+				CreditSafetyFactor: 0.8,
+				DefaultCreditCost:  80,
 				CreditCosts: map[string]int{
 					"eth_chainId":          5,
 					"eth_blockNumber":      80,

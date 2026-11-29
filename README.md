@@ -206,7 +206,8 @@ cfg := monitor.Config{
 			RequestsPerSecond: 10,
 			RequestBurst:      5,
 			CreditsPerSecond:  500, // Infura Free; verify your plan.
-			CreditBurst:       500,
+			CreditWindow:      time.Second,
+			CreditSafetyFactor: 0.8, // use at most 400 credits/s
 			DefaultCreditCost: 80,
 			CreditCosts: map[string]int{
 				"eth_chainId":          5,
@@ -295,8 +296,16 @@ return `symbol()` or `decimals()`, set `TokenSymbol` and/or `TokenDecimals` in
 The limiter has two independent dimensions:
 
 - `RequestsPerSecond` + `RequestBurst` — request count.
-- `CreditsPerSecond` + `CreditBurst` — provider credits, weighted per JSON-RPC
-  method using `CreditCosts` and `DefaultCreditCost`.
+- `CreditsPerSecond` + `CreditWindow` + `CreditSafetyFactor` — provider credits,
+  weighted per JSON-RPC method using `CreditCosts` and `DefaultCreditCost`.
+
+Credits are enforced with a **strict rolling window**, not a large token bucket.
+For a 500 credit/second allowance and the default 0.8 safety factor, the SDK
+allows at most 400 credits in any one-second window and also smooths requests at
+that effective rate. This leaves 20% headroom for provider accounting and
+avoids the burst pattern (500 credits immediately, then another 500 over the
+next second) that can produce HTTP 429. If a provider documents a different
+window, set `CreditWindow`.
 
 Both dimensions are optional. A single `ProviderConfig` is shared by every
 chain whose `ChainConfig.Provider` names it, so concurrent chains cannot
@@ -323,8 +332,96 @@ constants. A typical confirmed scan cycle per chain costs at least
 `80 + 80 + 80 + 255 = 495` credits before block-timestamp lookups, so the
 shared limiter matters as soon as more than one chain is active.
 
-`CreditBurst` must be at least the largest configured method cost. If it is
-left at zero, it defaults to `max(CreditsPerSecond, largest method cost)`.
+`CreditBurst` is retained for backward compatibility and is validated, but the
+rolling window and smoothing determine actual scheduling. New code should set
+`CreditWindow` and `CreditSafetyFactor` instead.
+
+| Provider field | Default | Meaning |
+|---|---|---|
+| `CreditWindow` | `1s` | Rolling accounting window. |
+| `CreditSafetyFactor` | `0.8` | Fraction of the provider allowance the SDK may use. |
+| `RequestBurst` | `1` | Request-count burst; independent of credits. |
+
+### Measuring credits in real time
+
+`Monitor.LimiterStats()` returns a snapshot per provider with:
+
+- current rolling-window credits and limit;
+- breakdown by chain ID and JSON-RPC method;
+- cumulative credits and requests;
+- limiter wait count/time;
+- the last 429 chain, method, and local window usage at the time.
+
+The diagnostics program at
+[`cmd/credits-test`](cmd/credits-test/main.go) prints this live, consumes
+`Errors()`, and explains whether a 429 happened while the local window was
+saturated or while local usage was still below the configured limit:
+
+```bash
+export INFURA_API_KEY=...
+go run ./cmd/credits-test -poll 10s -duration 2m
+```
+
+See [Credits test program](#credits-test-program) for details.
+
+### Credits test program
+
+[`cmd/credits-test`](cmd/credits-test/main.go) runs the real SDK against
+Ethereum, Polygon, and/or Arbitrum and prints a live credit dashboard:
+
+```bash
+export INFURA_API_KEY=...
+go run ./cmd/credits-test \
+  -poll 10s \
+  -duration 2m \
+  -credits 500 \
+  -safety 0.8 \
+  -window 1s
+```
+
+It shows:
+
+- current rolling-window credits and the effective limit;
+- credits split by chain ID and JSON-RPC method;
+- cumulative credits, requests, waits, and transfers;
+- the chain/method of the most recent 429 and the local window usage at that
+  moment; `RateLimitEvents` counts every 429 response, including retries;
+- a diagnosis that distinguishes local overspend from a shared/key-side limit.
+
+If a 429 happens while the local window is far below its configured limit, the
+SDK is not over-spending; check whether the same API key is used by another
+process, whether the Infura Dashboard sets a lower per-second key limit, or
+whether the plan quota is lower than the configured 500 credits/s.
+
+### Troubleshooting HTTP 429
+
+A 500 credits/second allowance is a **throughput** limit, not permission to
+spend 500 credits instantly. The old v0.1.0 limiter used a 500-credit burst
+plus another 500 credits/s of refill; that could consume up to roughly 1,000
+credits in a rolling second and produce `429 Too Many Requests` even with an
+almost untouched daily quota. The current limiter uses:
+
+- a strict rolling one-second window capped at `CreditsPerSecond ×
+  CreditSafetyFactor` (400 by default);
+- smooth pacing at the effective rate;
+- a 255-credit maximum single request cost for the methods this SDK calls.
+
+To diagnose a 429:
+
+1. Run `cmd/credits-test` or call `Monitor.LimiterStats()`.
+2. Read `LastRateLimitChainID`, `LastRateLimitMethod`, and
+   `LastRateLimitWindowCredits`/`LastRateLimitWindowLimit`.
+3. If local usage is under the limit, the SDK did not exceed its budget:
+   - another process may use the same API key;
+   - the Infura Dashboard may have a lower per-second key limit;
+   - the plan may be lower than the configured `CreditsPerSecond`.
+4. If local usage is at the limit, lower `-safety` or `-credits`. Do not rely on
+   `PollInterval` alone: a single catch-up scan can fetch many timestamp blocks,
+   and each `eth_getBlockByNumber` costs 80 credits.
+
+A shorter poll interval does not bypass the limiter; it only makes the scanner
+queue more work. If the provider is already rate-limiting the key, no amount of
+client-side range shrinking will fix a key-side limit.
 
 ### Adaptive scan behavior
 
@@ -431,6 +528,8 @@ structured logger. A logger must be safe for concurrent use.
   retries, bounded lifecycle.
 - [`examples/multichain`](examples/multichain/main.go) — Ethereum + Polygon +
   Arbitrum with one shared Infura credit budget.
+- [`cmd/credits-test`](cmd/credits-test/main.go) — live credit usage and 429
+  diagnosis with a configurable API key and poll interval.
 
 Run them with an API key in the environment:
 
@@ -458,8 +557,10 @@ provider is not required. The suite covers:
   non-6-decimal tokens);
 - chain presets and configuration validation;
 - multi-chain concurrent scanning and shared provider limiters;
+- strict rolling-window credit accounting and the old-burst regression;
 - HTTP 429, JSON-RPC `-32005`, timeouts, 5xx, invalid-parameter and
   too-many-results classification/retry behavior;
+- 429 local-window snapshots and per-chain/per-method diagnostics;
 - callback success, failure, retry, and cursor preservation;
 - reorg detection, notification, conservative reset, and rescan;
 - adaptive range shrink/grow;
@@ -474,6 +575,7 @@ provider is not required. The suite covers:
 ├── rpc/                JSON-RPC client, classification, retry, limiters
 ├── internal/testrpc/   deterministic fake JSON-RPC server for tests
 ├── examples/           runnable integrations
+├── cmd/credits-test/   live credit/429 diagnostics tool
 ├── tests/              black-box public API integration test
 ├── monitor.go          public lifecycle and multi-chain orchestration
 ├── scanner.go          per-chain scan loop, confirmations, reorg

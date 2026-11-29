@@ -153,7 +153,8 @@ cfg := monitor.Config{
 			RequestsPerSecond: 10,
 			RequestBurst:      5,
 			CreditsPerSecond:  500, // Infura Free；请按实际套餐修改
-			CreditBurst:       500,
+			CreditWindow:      time.Second,
+			CreditSafetyFactor: 0.8, // 最多使用 400 credits/s
 			DefaultCreditCost: 80,
 			CreditCosts: map[string]int{
 				"eth_chainId":          5,
@@ -173,7 +174,8 @@ cfg := monitor.Config{
 相同 `Provider` 的链共享同一个限流器。若 `Providers` 只有一个条目，可以省略
 `Provider`，所有链自动共享；配置多个 Provider 时必须显式指定。
 
-完整示例：[`examples/multichain`](examples/multichain/main.go)。
+完整示例：[`examples/multichain`](examples/multichain/main.go)；实时 Credits 诊断程序：
+[`cmd/credits-test`](cmd/credits-test/main.go)。
 
 ## 事件字段
 
@@ -224,7 +226,12 @@ cfg := monitor.Config{
 限流器有两个独立维度：
 
 - `RequestsPerSecond` + `RequestBurst`：请求次数。
-- `CreditsPerSecond` + `CreditBurst`：按 JSON-RPC 方法加权的 Credits。
+- `CreditsPerSecond` + `CreditWindow` + `CreditSafetyFactor`：按 JSON-RPC 方法加权的 Credits。
+
+Credits 使用**严格滚动窗口**，不是大容量令牌桶。500 credits/s、默认 0.8 安全系数
+时，任意 1 秒窗口最多只使用 400 Credits，并按有效速率平滑发送。这样保留了 20%
+余量，也避免了“先瞬间花 500，再在下一秒花 500”的突发模式；这种突发正是很多
+HTTP 429 的来源。如果 Provider 文档定义了不同窗口，可设置 `CreditWindow`。
 
 `ProviderConfig` 由所有引用该 Provider 的链共享。SDK **不硬编码任何 Provider
 的免费额度或 Credits 表**，所有参数由调用方配置。
@@ -244,8 +251,78 @@ cfg := monitor.Config{
 Infura 官网为准。一个链每轮至少消耗 `80 + 80 + 80 + 255 = 495` Credits（尚未
 计算有日志区块的时间戳查询），多链共享限流非常关键。
 
-`CreditBurst` 必须不小于最大的单方法 Credits；为 0 时默认取
-`max(CreditsPerSecond, 最大方法费用)`。
+`CreditBurst` 仅保留用于向后兼容并做校验；实际调度由滚动窗口和平滑限速决定。
+新代码应使用 `CreditWindow` 和 `CreditSafetyFactor`。
+
+| Provider 字段 | 默认值 | 含义 |
+|---|---|---|
+| `CreditWindow` | `1s` | 滚动统计窗口 |
+| `CreditSafetyFactor` | `0.8` | 允许使用 Provider 额度的比例 |
+| `RequestBurst` | `1` | 请求次数突发，与 Credits 独立 |
+
+### 实时观察 Credits
+
+`Monitor.LimiterStats()` 按 Provider 返回：
+
+- 当前滚动窗口 Credits 与上限；
+- 按 Chain ID、JSON-RPC 方法拆分；
+- 累计 Credits、请求数；
+- 限流等待次数/时间；
+- 最近一次 429 的链、方法以及当时本地窗口用量。
+
+详见 [Credits 测试程序](#credits-测试程序)。
+
+### Credits 测试程序
+
+[`cmd/credits-test`](cmd/credits-test/main.go) 使用真实 SDK 连接 Ethereum /
+Polygon / Arbitrum，并实时打印 Credits 面板：
+
+```bash
+export INFURA_API_KEY=...
+go run ./cmd/credits-test \
+  -poll 10s \
+  -duration 2m \
+  -credits 500 \
+  -safety 0.8 \
+  -window 1s
+```
+
+显示内容：
+
+- 当前滚动窗口 Credits 与有效上限；
+- 按 Chain ID、JSON-RPC 方法拆分；
+- 累计 Credits、请求数、等待时间、已收到 Transfer 数；
+- 最近一次 429 的链、方法以及当时本地窗口用量；`RateLimitEvents` 统计每一次 429
+  响应（包括重试）；
+- 自动区分“本地限流器确实超支”和“本地未超支，可能是共享 Key 或 Key 侧限额”。
+
+如果 429 发生时本地窗口远低于配置上限，说明不是 SDK 在超发；应检查同一 API Key
+是否被其他进程使用、Infura Dashboard 是否设置了更低的每秒 Key 限额，或实际套餐
+额度是否低于配置的 500 credits/s。
+
+### 429 排查
+
+500 credits/秒是**吞吐速率**限制，不是允许瞬间花掉 500 Credits。v0.1.0 使用
+500 Credits 的令牌桶突发额度，再加上每秒 500 的补充，可能在滚动 1 秒内接近
+1,000 Credits，从而在日额度几乎未使用时也触发 `429 Too Many Requests`。当前实现：
+
+- 严格滚动 1 秒窗口，上限为 `CreditsPerSecond × CreditSafetyFactor`（默认 400）；
+- 按有效速率平滑发送；
+- SDK 调用的方法中单次最大成本为 255 Credits。
+
+排查步骤：
+
+1. 运行 `cmd/credits-test` 或读取 `Monitor.LimiterStats()`；
+2. 查看 `LastRateLimitChainID`、`LastRateLimitMethod` 和
+   `LastRateLimitWindowCredits` / `LastRateLimitWindowLimit`；
+3. 若本地用量低于上限，说明不是 SDK 超发：检查同一 Key 的其它进程、Infura
+   Dashboard 的 Key 每秒限额、或实际套餐额度；
+4. 若本地用量正好达到上限，降低 `-safety` 或 `-credits`。不要只依赖调整
+   `PollInterval`：一次追赶扫描可能读取很多区块时间戳，每个
+   `eth_getBlockByNumber` 消耗 80 Credits。
+
+缩短轮询间隔不会绕过限流器，只会让扫描任务排队。如果 Provider 已经在 Key 级别
+限流，客户端缩小查询范围并不能解决。
 
 ### 自适应扫描
 
@@ -312,8 +389,9 @@ go build ./...
 ```
 
 单元测试和集成测试使用确定性的内存 JSON-RPC 服务，不需要付费 RPC。覆盖日志解析、
-金额边界、链配置、多链并发、共享 Credits 限流、429/`-32005`/超时/5xx/参数错误、
-回调重试、游标推进、链重组、自适应范围和完整 Mock 流程。
+金额边界、链配置、多链并发、共享 Credits 限流、严格滚动窗口与旧突发行为回归、
+429/`-32005`/超时/5xx/参数错误、按链/按方法的 429 快照诊断、回调重试、游标推进、
+链重组、自适应范围和完整 Mock 流程。
 
 ## 目录结构
 
@@ -324,6 +402,7 @@ go build ./...
 ├── rpc/                JSON-RPC 客户端、错误分类、重试、限流
 ├── internal/testrpc/   测试用内存 JSON-RPC 服务
 ├── examples/           可运行示例
+├── cmd/credits-test/   实时 Credits/429 诊断工具
 ├── tests/              仅使用公开 API 的黑盒测试
 ├── monitor.go          对外生命周期与多链编排
 ├── scanner.go          单链扫描、确认数、重组

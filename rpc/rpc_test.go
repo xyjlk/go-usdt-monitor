@@ -351,7 +351,7 @@ func TestErrorDoesNotLeakRPCURL(t *testing.T) {
 
 func TestProviderLimiterCosts(t *testing.T) {
 	cfg := ProviderConfig{
-		CreditsPerSecond:  500,
+		CreditsPerSecond:  5000,
 		CreditBurst:       1000,
 		DefaultCreditCost: 80,
 		CreditCosts: map[string]int{
@@ -399,19 +399,19 @@ func TestProviderLimiterRejectsImpossibleBurst(t *testing.T) {
 
 func TestProviderLimiterCanceledWait(t *testing.T) {
 	limiter, err := NewProviderLimiter(ProviderConfig{
-		CreditsPerSecond:  1,
-		CreditBurst:       100,
-		DefaultCreditCost: 100,
+		CreditsPerSecond:   100,
+		CreditSafetyFactor: 1,
+		DefaultCreditCost:  100,
 	})
 	if err != nil {
 		t.Fatalf("NewProviderLimiter() error = %v", err)
 	}
-	if err := limiter.Wait(context.Background(), "eth_call"); err != nil {
+	if err := limiter.Wait(context.Background(), 1, "eth_call"); err != nil {
 		t.Fatalf("first Wait() error = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := limiter.Wait(ctx, "eth_call"); !errors.Is(err, context.Canceled) {
+	if err := limiter.Wait(ctx, 1, "eth_call"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("second Wait() error = %v, want context.Canceled", err)
 	}
 }
@@ -459,5 +459,37 @@ func TestJSONRPCTimeoutMessageIsTimeout(t *testing.T) {
 	}
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("errors.Is(ErrTimeout) = false")
+	}
+}
+
+func TestRateLimitIsRecordedWithLocalWindowSnapshot(t *testing.T) {
+	limiter, err := NewProviderLimiter(ProviderConfig{
+		CreditsPerSecond:   100_000,
+		CreditSafetyFactor: 1,
+		CreditWindow:       time.Second,
+		DefaultCreditCost:  10,
+	})
+	if err != nil {
+		t.Fatalf("NewProviderLimiter() error = %v", err)
+	}
+	_, srv := newScriptedServer(t, func(string, []json.RawMessage) (any, *jsonRPCError) {
+		return nil, &jsonRPCError{Code: -32005, Message: "Too Many Requests"}
+	})
+	c := newTestClient(t, srv.URL, func(cfg *Config) {
+		cfg.Limiter = limiter
+		cfg.Retry.MaxAttempts = 1
+	})
+	if _, err := c.BlockNumber(context.Background()); err == nil {
+		t.Fatal("BlockNumber() error = nil, want rate limit error")
+	}
+	stats := limiter.(*providerLimiter).Stats()
+	if stats.RateLimitEvents != 1 {
+		t.Fatalf("RateLimitEvents = %d, want 1", stats.RateLimitEvents)
+	}
+	if stats.LastRateLimitChainID != 1 || stats.LastRateLimitMethod != "eth_blockNumber" {
+		t.Fatalf("last rate limit = %d/%s", stats.LastRateLimitChainID, stats.LastRateLimitMethod)
+	}
+	if stats.LastRateLimitWindowCredits == 0 {
+		t.Fatal("local window snapshot was not recorded")
 	}
 }

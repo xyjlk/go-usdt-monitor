@@ -253,6 +253,14 @@ func TestMonitorSharesProviderLimiter(t *testing.T) {
 	if m.clients[0].Limiter() != limiter || m.clients[1].Limiter() != limiter {
 		t.Fatal("chains with the same provider do not share one limiter")
 	}
+
+	stats := m.LimiterStats()
+	if _, ok := stats["infura"]; !ok {
+		t.Fatal("LimiterStats() did not expose the infura provider")
+	}
+	if stats["infura"].EffectiveCreditsPerSecond <= 0 {
+		t.Fatalf("EffectiveCreditsPerSecond = %v, want > 0", stats["infura"].EffectiveCreditsPerSecond)
+	}
 }
 
 func TestMonitorStartStopLifecycle(t *testing.T) {
