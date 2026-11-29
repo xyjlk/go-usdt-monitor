@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
+### Added
+
+- Bubble Tea + Lip Gloss terminal UI for `cmd/credits-test`.
+- Animated token-bucket visualization refreshed at the configured
+  `-window` interval.
+- Live credit meter, per-chain/per-method breakdowns, transfer counter,
+  429 panel, and formatted SDK log stream.
+- TUI keys: `q`/`Esc`/`Ctrl+C` to quit, `r` to refresh.
+- Plain-dashboard fallback for non-TTY output and `-plain`.
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed
@@ -53,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/xyjlk/go-usdt-monitor/releases/tag/v0.1.0

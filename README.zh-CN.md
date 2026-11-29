@@ -275,7 +275,33 @@ Infura 官网为准。一个链每轮至少消耗 `80 + 80 + 80 + 255 = 495` Cre
 ### Credits 测试程序
 
 [`cmd/credits-test`](cmd/credits-test/main.go) 使用真实 SDK 连接 Ethereum /
-Polygon / Arbitrum，并实时打印 Credits 面板：
+Polygon / Arbitrum，并在 Bubble Tea 终端界面中展示实时 **令牌桶**、Credits
+仪表、按链/按方法拆分、格式化日志和 429 诊断：
+
+```text
+╭────────────────────────────────────────────────────────────────────────────╮
+│ ◆ go-usdt-monitor  CREDITS LAB                                            │
+│ Ethereum · Polygon · Arbitrum · poll 10s · refresh 1s · log INFO          │
+╰────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────╮ ╭─────────────────────────────────╮
+│ TOKEN BUCKET                         │ │ CREDIT METER                    │
+│ ╭────────────────────────────╮       │ │ LIMIT 500/s  SAFETY 80%         │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ EFFECTIVE 400/s                 │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ WINDOW USED 335 / 400 (84%)     │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ ███████████████████████░░░░░░░░ │
+│ │████████████████████████████│       │ │ REQUESTS 189   TRANSFERS 431    │
+│ ╰──────────────┬─────────────╯       │ │ WAITS 194      429s 0           │
+│                ╱                     │ │ BY CHAIN 1=80 137=255           │
+│ AVAILABLE  65 / 400 credits          │ │ BY METHOD eth_getLogs=255 ...   │
+╰──────────────────────────────────────╯ ╰─────────────────────────────────╯
+╭────────────────────────────────────────────────────────────────────────────╮
+│ LIVE LOG  last 2                                                           │
+│ 00:01:01 INFO rpc request admitted  chain_id=1 method=eth_getLogs cost=255│
+╰────────────────────────────────────────────────────────────────────────────╯
+q quit · r refresh · window 1s                     credits/s 500 → 400 effective
+```
+
+运行：
 
 ```bash
 export INFURA_API_KEY=...
@@ -286,6 +312,11 @@ go run ./cmd/credits-test \
   -safety 0.8 \
   -window 1s
 ```
+
+令牌桶按 `-window` 参数刷新。`q`、`Esc`、`Ctrl+C` 退出，`r` 立即刷新。使用
+`-log-level debug` 可以把每个被放行 RPC 请求及其 Credits 成本写入日志面板。界面
+使用 Bubble Tea 和 Lip Gloss 构建。如果 stdout 不是终端，程序自动回退为纯文本
+面板；也可用 `-plain` 强制纯文本。
 
 显示内容：
 

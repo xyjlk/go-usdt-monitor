@@ -367,7 +367,34 @@ See [Credits test program](#credits-test-program) for details.
 ### Credits test program
 
 [`cmd/credits-test`](cmd/credits-test/main.go) runs the real SDK against
-Ethereum, Polygon, and/or Arbitrum and prints a live credit dashboard:
+Ethereum, Polygon, and/or Arbitrum in a Bubble Tea terminal UI. It includes a
+live **token bucket** visual, a credit meter, per-chain/per-method breakdowns,
+formatted SDK logs, and a 429 diagnosis panel:
+
+```text
+╭────────────────────────────────────────────────────────────────────────────╮
+│ ◆ go-usdt-monitor  CREDITS LAB                                            │
+│ Ethereum · Polygon · Arbitrum · poll 10s · refresh 1s · log INFO          │
+╰────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────╮ ╭─────────────────────────────────╮
+│ TOKEN BUCKET                         │ │ CREDIT METER                    │
+│ ╭────────────────────────────╮       │ │ LIMIT 500/s  SAFETY 80%         │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ EFFECTIVE 400/s                 │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ WINDOW USED 335 / 400 (84%)     │
+│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░│       │ │ ███████████████████████░░░░░░░░ │
+│ │████████████████████████████│       │ │ REQUESTS 189   TRANSFERS 431    │
+│ ╰──────────────┬─────────────╯       │ │ WAITS 194      429s 0           │
+│                ╱                     │ │ BY CHAIN 1=80 137=255           │
+│ AVAILABLE  65 / 400 credits          │ │ BY METHOD eth_getLogs=255 ...   │
+╰──────────────────────────────────────╯ ╰─────────────────────────────────╯
+╭────────────────────────────────────────────────────────────────────────────╮
+│ LIVE LOG  last 2                                                           │
+│ 00:01:01 INFO rpc request admitted  chain_id=1 method=eth_getLogs cost=255│
+╰────────────────────────────────────────────────────────────────────────────╯
+q quit · r refresh · window 1s                     credits/s 500 → 400 effective
+```
+
+Run it with an API key and polling interval:
 
 ```bash
 export INFURA_API_KEY=...
@@ -379,7 +406,13 @@ go run ./cmd/credits-test \
   -window 1s
 ```
 
-It shows:
+The bucket refreshes at the `-window` interval. `q`, `Esc`, or `Ctrl+C` quits,
+and `r` forces an immediate refresh. Use `-log-level debug` to stream every
+admitted RPC request and its credit cost into the log panel. The TUI is built
+with Bubble Tea and Lip Gloss. If stdout is not a terminal, the program
+automatically falls back to a plain dashboard; `-plain` forces that mode.
+
+The display includes:
 
 - current rolling-window credits and the effective limit;
 - credits split by chain ID and JSON-RPC method;
