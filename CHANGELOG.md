@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-30
+
+### Fixed
+
+- Reduced `eth_getBlockByNumber` usage that consumed Infura/Tron credits.
+  `eth_getLogs` responses from both providers include a `blockTimestamp` field;
+  the scanner now decodes and uses it instead of fetching a header for every
+  block containing logs.
+- `eth_getBlockByNumber` is now limited to one target-header call and one
+  cursor-reorg check per poll, plus a fallback timestamp lookup only when the
+  provider omits `blockTimestamp`.
+
+### Added
+
+- `Config.TimestampMode` (`auto`, `block`, `none`) to control the
+  timestamp/header tradeoff.
+- `rpc.Log` with optional provider `blockTimestamp` decoding.
+- Tests proving log-timestamp mode avoids per-block header calls and that
+  `block`/`none` modes behave as documented.
+
+### Docs
+
+- Explained what `eth_getBlockByNumber` is used for and why
+  `eth_getFilterLogs` is not a replacement.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added
@@ -83,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.0...v0.1.1

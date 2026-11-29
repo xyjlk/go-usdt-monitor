@@ -248,7 +248,7 @@ m.OnTransfer(func(ctx context.Context, event monitor.TransferEvent) error {
 | `BlockHash` | `common.Hash` | 扫描时的区块哈希 |
 | `TxIndex` | `uint` | 交易在区块中的索引 |
 | `LogIndex` | `uint` | 日志在区块中的索引 |
-| `Timestamp` | `time.Time` | 区块时间（UTC） |
+| `Timestamp` | `time.Time` | 区块时间（UTC）；仅 `TimestampMode: none` 且 Provider 不返回 `blockTimestamp` 时为零值 |
 | `Confirmations` | `uint64` | 扫描时 `latest - block + 1` |
 | `Status` | `EventStatus` | 达到确认数时为 `confirmed`，否则 `pending` |
 
@@ -268,6 +268,7 @@ Tron 事件的 `From` / `To` 同样为 20 字节地址；可用
 | `MinBlockRange` / `MaxBlockRange` | `1` / `1000` | 自适应范围边界 |
 | `GrowThreshold` / `ShrinkThreshold` | `100` / `5000` | 范围内日志数阈值 |
 | `ReorgDepth` | `128` | 内存中用于重组回溯的区块哈希范围 |
+| `TimestampMode` | `auto` | `auto` 使用日志 `blockTimestamp`；`block` 总是查区块头；`none` 不查区块头 |
 | `StaggerDelay` | `250ms` | 多链启动错峰 |
 | `PollJitter` | `0.1` | 轮询随机抖动比例 |
 | `RequestTimeout` | `30s` | 单次 RPC HTTP 超时 |
@@ -304,8 +305,11 @@ HTTP 429 的来源。如果 Provider 文档定义了不同窗口，可设置 `Cr
 | `eth_getLogs` | 255 |
 
 当时 Free 套餐为 **500 credits/秒**、3,000,000 credits/天。套餐和价格会变化，请以
-Infura 官网为准。一个链每轮至少消耗 `80 + 80 + 80 + 255 = 495` Credits（尚未
-计算有日志区块的时间戳查询），多链共享限流非常关键。
+Infura 官网为准。现在每条链一轮扫描约消耗
+`80 (blockNumber) + 80 (目标区块头) + 255 (getLogs) + 80 (重组检查) = 495`
+Credits，额外的区块范围只会增加 `eth_getLogs`。旧版本还会为每个有日志的区块调用
+一次 80 Credits 的时间戳区块头；v0.1.4 在 Infura / Tron 上改用 `eth_getLogs`
+返回的 `blockTimestamp`，不再产生这部分开销。
 
 `CreditBurst` 仅保留用于向后兼容并做校验；实际调度由滚动窗口和平滑限速决定。
 新代码应使用 `CreditWindow` 和 `CreditSafetyFactor`。
@@ -417,8 +421,28 @@ go run ./cmd/credits-test \
 - 每轮只查询游标之后、安全高度之前的区块。
 - 成功处理完整个目标范围后才推进游标。
 - 查询范围过大或返回日志过多时自动减半；429 / `-32005` 只退避，不缩小区块范围。
-- 时间戳只查询有匹配日志的区块，并按区块号缓存。
+- 优先使用 Provider 在 `eth_getLogs` 中返回的 `blockTimestamp`，因此 Infura /
+  Tron 不再为每个有日志的区块额外调用一次 `eth_getBlockByNumber`。
+  `TimestampMode: block` 可恢复旧行为；`TimestampMode: none` 完全跳过时间戳区块头。
+- 其余 `eth_getBlockByNumber` 仅用于：每轮一次目标安全区块哈希、每轮一次游标重组
+  检查，以及 Provider 不返回 `blockTimestamp` 时的兜底时间戳。
 - 日志很少时逐步扩大范围，最大到 `MaxBlockRange`。
+
+### 为什么不用 eth_getFilterLogs？
+
+`eth_getFilterLogs` 不能替代 `eth_getBlockByNumber`：
+
+- Filter 是有状态的：需要 `eth_newFilter` 创建并保存 filter ID，处理过期和重启，
+  与 SDK 的纯内存游标、无状态重启策略不匹配。
+- Filter API 返回的仍然只是日志，不含区块时间戳；要 `Timestamp` 仍得查区块头。
+- 不同 Provider 对 Filter 的支持和语义不一致，Tron 的 `/jsonrpc` 兼容性也不能
+  保证。
+- `eth_getFilterChanges` 每次轮询可能更便宜，但引入了有状态订阅生命周期，且不能
+  消除时间戳请求。
+
+因此当前设计是：**无状态 `eth_getLogs` + Provider `blockTimestamp` + 每轮一次
+目标区块头 + 每轮一次重组检查**。`eth_getBlockByNumber` 只用于游标哈希、重组
+校验以及时间戳兜底。
 
 ## 确认数与链重组
 

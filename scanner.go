@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/xyjlk/go-usdt-monitor/parser"
 	"github.com/xyjlk/go-usdt-monitor/rpc"
@@ -25,7 +24,7 @@ type chainClient interface {
 	ChainID(ctx context.Context) (uint64, error)
 	BlockNumber(ctx context.Context) (uint64, error)
 	HeaderByNumber(ctx context.Context, number uint64) (rpc.Header, error)
-	FilterLogs(ctx context.Context, address common.Address, from, to uint64, topic common.Hash) ([]types.Log, error)
+	FilterLogs(ctx context.Context, address common.Address, from, to uint64, topic common.Hash) ([]rpc.Log, error)
 	CallContract(ctx context.Context, to common.Address, data []byte) ([]byte, error)
 	Close()
 }
@@ -267,6 +266,12 @@ func (s *chainScanner) poll(ctx context.Context) error {
 	if targetHeader.Hash == (common.Hash{}) {
 		return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "target header", Err: fmt.Errorf("provider returned an empty block hash")}
 	}
+	// Reuse the target header for timestamp resolution when a matching log is
+	// in this range; this avoids a duplicate header call. TimestampNone keeps
+	// timestamps empty unless the provider supplies blockTimestamp.
+	if s.cfg.timestampMode != TimestampNone {
+		s.timestampCache[target] = cachedBlock{hash: targetHeader.Hash, time: targetHeader.Time}
+	}
 
 	maxLogs := 0
 	rangeConstrained := false
@@ -329,12 +334,17 @@ func (s *chainScanner) poll(ctx context.Context) error {
 	return nil
 }
 
-func (s *chainScanner) handleLogs(ctx context.Context, logs []types.Log, from, to, latest uint64) error {
+func (s *chainScanner) handleLogs(ctx context.Context, logs []rpc.Log, from, to, latest uint64) error {
 	if len(logs) == 0 {
 		return nil
 	}
 
-	blockHashes := make(map[uint64]common.Hash)
+	type blockMeta struct {
+		hash      common.Hash
+		timestamp time.Time
+		hasTime   bool
+	}
+	blocks := make(map[uint64]blockMeta)
 	for _, log := range logs {
 		if log.BlockNumber < from || log.BlockNumber > to {
 			return &ChainError{
@@ -344,7 +354,8 @@ func (s *chainScanner) handleLogs(ctx context.Context, logs []types.Log, from, t
 				Err:       fmt.Errorf("provider returned block %d outside requested range %d-%d", log.BlockNumber, from, to),
 			}
 		}
-		if existing, ok := blockHashes[log.BlockNumber]; ok && existing != log.BlockHash {
+		meta := blocks[log.BlockNumber]
+		if meta.hash != (common.Hash{}) && meta.hash != log.BlockHash {
 			return &ChainError{
 				ChainID:   s.spec.chainID,
 				ChainName: s.spec.name,
@@ -352,27 +363,60 @@ func (s *chainScanner) handleLogs(ctx context.Context, logs []types.Log, from, t
 				Err:       fmt.Errorf("provider returned inconsistent hashes for block %d", log.BlockNumber),
 			}
 		}
-		blockHashes[log.BlockNumber] = log.BlockHash
+		meta.hash = log.BlockHash
+		if log.BlockTimestamp > 0 {
+			timestamp := time.Unix(int64(log.BlockTimestamp), 0).UTC()
+			if meta.hasTime && !meta.timestamp.Equal(timestamp) {
+				return &ChainError{
+					ChainID:   s.spec.chainID,
+					ChainName: s.spec.name,
+					Op:        "eth_getLogs",
+					Err:       fmt.Errorf("provider returned inconsistent timestamps for block %d", log.BlockNumber),
+				}
+			}
+			meta.timestamp = timestamp
+			meta.hasTime = true
+		}
+		blocks[log.BlockNumber] = meta
 	}
 
-	for number, expectedHash := range blockHashes {
+	for number, meta := range blocks {
 		cached, ok := s.timestampCache[number]
-		if ok && cached.hash == expectedHash {
+		if ok && cached.hash == meta.hash {
 			continue
 		}
-		header, err := s.client.HeaderByNumber(ctx, number)
-		if err != nil {
-			return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "block timestamp", Err: err}
+
+		useHeader := s.cfg.timestampMode == TimestampBlock ||
+			(s.cfg.timestampMode == TimestampAuto && !meta.hasTime)
+		if s.cfg.timestampMode == TimestampNone && !meta.hasTime {
+			meta.timestamp = time.Time{}
+			meta.hasTime = true
 		}
-		if header.Hash != expectedHash {
+		if useHeader {
+			header, err := s.client.HeaderByNumber(ctx, number)
+			if err != nil {
+				return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "block timestamp", Err: err}
+			}
+			if header.Hash != meta.hash {
+				return &ChainError{
+					ChainID:   s.spec.chainID,
+					ChainName: s.spec.name,
+					Op:        "block timestamp",
+					Err:       fmt.Errorf("block %d hash changed during scan (log %s, canonical %s)", number, meta.hash, header.Hash),
+				}
+			}
+			meta.timestamp = header.Time
+			meta.hasTime = true
+		}
+		if !meta.hasTime {
 			return &ChainError{
 				ChainID:   s.spec.chainID,
 				ChainName: s.spec.name,
 				Op:        "block timestamp",
-				Err:       fmt.Errorf("block %d hash changed during scan (log %s, canonical %s)", number, expectedHash, header.Hash),
+				Err:       fmt.Errorf("no block timestamp available for block %d", number),
 			}
 		}
-		s.timestampCache[number] = cachedBlock{hash: header.Hash, time: header.Time}
+		s.timestampCache[number] = cachedBlock{hash: meta.hash, time: meta.timestamp}
 	}
 
 	for _, log := range logs {
@@ -387,7 +431,7 @@ func (s *chainScanner) handleLogs(ctx context.Context, logs []types.Log, from, t
 		if log.Removed {
 			continue
 		}
-		transfer, err := parser.ParseLog(log)
+		transfer, err := parser.ParseLog(log.Log)
 		if err != nil {
 			s.logger.Warn("ignoring malformed Transfer log",
 				"chain_id", s.spec.chainID,

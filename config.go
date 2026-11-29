@@ -43,6 +43,25 @@ type ChainConfig struct {
 	TokenDecimals *uint8
 }
 
+// TimestampMode controls how block timestamps are resolved for events.
+type TimestampMode string
+
+const (
+	// TimestampAuto uses the non-standard blockTimestamp field returned by
+	// Infura and Tron eth_getLogs responses, and falls back to
+	// eth_getBlockByNumber only when it is absent. This is the default and
+	// avoids one header request per block containing logs on those providers.
+	TimestampAuto TimestampMode = "auto"
+	// TimestampBlock always fetches eth_getBlockByNumber for each block with
+	// logs, matching the original behavior. It is the most portable but most
+	// credit-expensive option.
+	TimestampBlock TimestampMode = "block"
+	// TimestampNone never fetches block headers for timestamps. It uses the log
+	// timestamp when present; otherwise Timestamp is the zero time. This is
+	// useful when timestamp precision is not needed and credits are scarce.
+	TimestampNone TimestampMode = "none"
+)
+
 // Config configures a Monitor.
 type Config struct {
 	// Chains contains one entry per chain to monitor. At least one is
@@ -77,6 +96,11 @@ type Config struct {
 	// ReorgDepth bounds how far back in-memory block hashes are retained for
 	// reorg detection. Default: 128.
 	ReorgDepth uint64
+
+	// TimestampMode chooses how TransferEvent.Timestamp is resolved. Default:
+	// TimestampAuto. Auto uses eth_getLogs blockTimestamp when the provider
+	// supplies it (Infura and Tron do) and avoids per-block header calls.
+	TimestampMode TimestampMode
 
 	// StaggerDelay offsets the start of each chain's scan loop to avoid a
 	// synchronized burst of RPC requests. Default: 250ms.
@@ -122,6 +146,7 @@ type runtimeConfig struct {
 	growThreshold   int
 	shrinkThreshold int
 	reorgDepth      uint64
+	timestampMode   TimestampMode
 	staggerDelay    time.Duration
 	pollJitter      float64
 	requestTimeout  time.Duration
@@ -197,6 +222,16 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 	reorgDepth := cfg.ReorgDepth
 	if reorgDepth == 0 {
 		reorgDepth = 128
+	}
+
+	timestampMode := cfg.TimestampMode
+	if timestampMode == "" {
+		timestampMode = TimestampAuto
+	}
+	switch timestampMode {
+	case TimestampAuto, TimestampBlock, TimestampNone:
+	default:
+		return nil, &ConfigError{Field: "TimestampMode", Err: fmt.Errorf("must be auto, block, or none")}
 	}
 
 	staggerDelay := cfg.StaggerDelay
@@ -326,6 +361,7 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 		growThreshold:   growThreshold,
 		shrinkThreshold: shrinkThreshold,
 		reorgDepth:      reorgDepth,
+		timestampMode:   timestampMode,
 		staggerDelay:    staggerDelay,
 		pollJitter:      pollJitter,
 		requestTimeout:  requestTimeout,

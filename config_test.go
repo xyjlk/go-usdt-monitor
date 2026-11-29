@@ -46,6 +46,9 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 	if cfg.reorgDepth != 128 {
 		t.Errorf("ReorgDepth = %d, want 128", cfg.reorgDepth)
 	}
+	if cfg.timestampMode != TimestampAuto {
+		t.Errorf("TimestampMode = %q, want auto", cfg.timestampMode)
+	}
 	if cfg.staggerDelay != 250*time.Millisecond {
 		t.Errorf("StaggerDelay = %s, want 250ms", cfg.staggerDelay)
 	}
@@ -119,6 +122,7 @@ func TestNormalizeConfigErrors(t *testing.T) {
 		{name: "negative poll", modify: func(c *Config) { c.PollInterval = -time.Second }, want: "PollInterval"},
 		{name: "negative stagger", modify: func(c *Config) { c.StaggerDelay = -time.Second }, want: "StaggerDelay"},
 		{name: "bad jitter", modify: func(c *Config) { c.PollJitter = 1.1 }, want: "PollJitter"},
+		{name: "bad timestamp mode", modify: func(c *Config) { c.TimestampMode = "headers" }, want: "TimestampMode"},
 		{name: "bad range", modify: func(c *Config) {
 			c.BlockRange, c.MinBlockRange, c.MaxBlockRange = 100, 10, 50
 		}, want: "BlockRange"},

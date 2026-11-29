@@ -46,6 +46,7 @@ type fakeChain struct {
 
 	tooLargeAbove uint64
 	rateLimitNext bool
+	includeTime   bool
 	filterCalls   []filterCall
 	headerCalls   map[uint64]int
 	callErr       error
@@ -169,7 +170,7 @@ func (f *fakeChain) HeaderByNumber(_ context.Context, number uint64) (rpc.Header
 	}, nil
 }
 
-func (f *fakeChain) FilterLogs(_ context.Context, address common.Address, from, to uint64, topic common.Hash) ([]types.Log, error) {
+func (f *fakeChain) FilterLogs(_ context.Context, address common.Address, from, to uint64, topic common.Hash) ([]rpc.Log, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.filterCalls = append(f.filterCalls, filterCall{from: from, to: to, topic: topic})
@@ -180,11 +181,15 @@ func (f *fakeChain) FilterLogs(_ context.Context, address common.Address, from, 
 	if f.tooLargeAbove > 0 && to-from+1 > f.tooLargeAbove {
 		return nil, &rpc.Error{Method: "eth_getLogs", Kind: rpc.KindRangeTooLarge, Message: "too many results"}
 	}
-	var out []types.Log
+	var out []rpc.Log
 	for n := from; n <= to; n++ {
 		for _, log := range f.logs[n] {
 			if log.Address == address && len(log.Topics) > 0 && log.Topics[0] == topic {
-				out = append(out, log)
+				entry := rpc.Log{Log: log}
+				if f.includeTime {
+					entry.BlockTimestamp = uint64(f.blocks[n].timestamp.Unix())
+				}
+				out = append(out, entry)
 			}
 		}
 	}
@@ -323,6 +328,7 @@ func testRuntimeConfig() *runtimeConfig {
 		growThreshold:   100,
 		shrinkThreshold: 5000,
 		reorgDepth:      128,
+		timestampMode:   TimestampAuto,
 		staggerDelay:    0,
 		pollJitter:      0,
 		requestTimeout:  time.Second,
@@ -420,8 +426,8 @@ func TestScannerFirstScanDeliversConfirmedTransfer(t *testing.T) {
 	if calls[0].topic != parser.TransferTopic {
 		t.Fatalf("topic = %s, want Transfer topic", calls[0].topic)
 	}
-	if f.headerCallCount(89) != 2 {
-		t.Fatalf("header calls for block 89 = %d, want 2 (target + timestamp)", f.headerCallCount(89))
+	if f.headerCallCount(89) != 1 {
+		t.Fatalf("header calls for block 89 = %d, want 1 (target header reused for timestamp)", f.headerCallCount(89))
 	}
 }
 
@@ -613,8 +619,8 @@ func TestScannerTimestampCacheAvoidsDuplicateHeaderCalls(t *testing.T) {
 	if err := s.poll(context.Background()); err != nil {
 		t.Fatalf("poll() error = %v", err)
 	}
-	if got := f.headerCallCount(89); got != 2 {
-		t.Fatalf("header calls = %d, want 2 (one target hash + one cached timestamp lookup)", got)
+	if got := f.headerCallCount(89); got != 1 {
+		t.Fatalf("header calls = %d, want 1 (target header reused for both timestamp events)", got)
 	}
 }
 
@@ -730,5 +736,87 @@ func TestDecodeABIUint8Bounds(t *testing.T) {
 	}
 	if _, err := decodeABIUint8(make([]byte, 31)); err == nil {
 		t.Fatal("decodeABIUint8() error = nil for short output")
+	}
+}
+
+func TestScannerUsesLogTimestampWithoutHeader(t *testing.T) {
+	f := newFakeChain(1, 100, common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"), "USDT", 6)
+	f.includeTime = true
+	f.addTransfer(89, testTxHash(1), 0, testAddress(1), testAddress(2), big.NewInt(1))
+	sink := newEventSink()
+	s := newTestScanner(t, f, sink, nil)
+	if err := s.poll(context.Background()); err != nil {
+		t.Fatalf("poll() error = %v", err)
+	}
+	events := sink.events()
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+	if events[0].Timestamp != f.blocks[89].timestamp {
+		t.Fatalf("Timestamp = %s, want %s", events[0].Timestamp, f.blocks[89].timestamp)
+	}
+	if got := f.headerCallCount(89); got != 1 {
+		t.Fatalf("header calls for block 89 = %d, want 1 (target only; timestamp came from eth_getLogs)", got)
+	}
+}
+
+func TestScannerTimestampBlockModeStillFetchesHeader(t *testing.T) {
+	f := newFakeChain(1, 100, common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"), "USDT", 6)
+	f.includeTime = true
+	f.addTransfer(89, testTxHash(1), 0, testAddress(1), testAddress(2), big.NewInt(1))
+	cfg := testRuntimeConfig()
+	cfg.timestampMode = TimestampBlock
+	sink := newEventSink()
+	s := newTestScanner(t, f, sink, cfg)
+	if err := s.poll(context.Background()); err != nil {
+		t.Fatalf("poll() error = %v", err)
+	}
+	events := sink.events()
+	if len(events) != 1 || events[0].Timestamp != f.blocks[89].timestamp {
+		t.Fatalf("events = %+v, want timestamp from block header", events)
+	}
+	if got := f.headerCallCount(89); got != 1 {
+		t.Fatalf("header calls = %d, want 1 (target header is used)", got)
+	}
+}
+
+func TestScannerTimestampNoneUsesLogTimestampOrZero(t *testing.T) {
+	f := newFakeChain(1, 100, common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"), "USDT", 6)
+	f.addTransfer(89, testTxHash(1), 0, testAddress(1), testAddress(2), big.NewInt(1))
+	cfg := testRuntimeConfig()
+	cfg.timestampMode = TimestampNone
+	sink := newEventSink()
+	s := newTestScanner(t, f, sink, cfg)
+	if err := s.poll(context.Background()); err != nil {
+		t.Fatalf("poll() error = %v", err)
+	}
+	events := sink.events()
+	if len(events) != 1 || !events[0].Timestamp.IsZero() {
+		t.Fatalf("events = %+v, want one event with zero timestamp", events)
+	}
+	if got := f.headerCallCount(89); got != 1 {
+		t.Fatalf("header calls = %d, want 1 (target only)", got)
+	}
+}
+
+func TestScannerUsesLogTimestampsForMultipleBlocks(t *testing.T) {
+	f := newFakeChain(1, 100, common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"), "USDT", 6)
+	f.includeTime = true
+	f.addTransfer(89, testTxHash(89), 0, testAddress(1), testAddress(2), big.NewInt(1))
+	f.addTransfer(90, testTxHash(90), 0, testAddress(1), testAddress(2), big.NewInt(2))
+	sink := newEventSink()
+	s := newTestScanner(t, f, sink, nil)
+	f.setLatest(101) // safe head moves to 90, so both blocks are in range.
+	if err := s.poll(context.Background()); err != nil {
+		t.Fatalf("poll() error = %v", err)
+	}
+	if len(sink.events()) != 2 {
+		t.Fatalf("events = %d, want 2", len(sink.events()))
+	}
+	if got := f.headerCallCount(89); got != 0 {
+		t.Fatalf("header calls for block 89 = %d, want 0 (log timestamp used)", got)
+	}
+	if got := f.headerCallCount(90); got != 1 {
+		t.Fatalf("header calls for target block 90 = %d, want 1 (target hash)", got)
 	}
 }

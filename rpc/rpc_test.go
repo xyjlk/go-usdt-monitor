@@ -493,3 +493,35 @@ func TestRateLimitIsRecordedWithLocalWindowSnapshot(t *testing.T) {
 		t.Fatal("local window snapshot was not recorded")
 	}
 }
+
+func TestFilterLogsParsesProviderBlockTimestamp(t *testing.T) {
+	log := map[string]any{
+		"address":          "0xdac17f958d2ee523a2206206994597c13d831ec7",
+		"topics":           []string{"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"},
+		"data":             "0x0000000000000000000000000000000000000000000000000000000000000001",
+		"blockNumber":      "0x64",
+		"blockHash":        "0x0000000000000000000000000000000000000000000000000000000000000001",
+		"transactionHash":  "0x0000000000000000000000000000000000000000000000000000000000000002",
+		"transactionIndex": "0x1",
+		"logIndex":         "0x2",
+		"removed":          false,
+		"blockTimestamp":   "0x6b0cabb7",
+	}
+	_, srv := newScriptedServer(t, func(method string, _ []json.RawMessage) (any, *jsonRPCError) {
+		return []any{log}, nil
+	})
+	c := newTestClient(t, srv.URL)
+	logs, err := c.FilterLogs(context.Background(), common.HexToAddress("0xdAC17F958D2ee523a2206206994597C13D831ec7"), 100, 100, common.Hash{})
+	if err != nil {
+		t.Fatalf("FilterLogs() error = %v", err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("logs = %d, want 1", len(logs))
+	}
+	if logs[0].BlockTimestamp != 0x6b0cabb7 {
+		t.Fatalf("BlockTimestamp = %x, want 6b0cabb7", logs[0].BlockTimestamp)
+	}
+	if logs[0].BlockNumber != 100 || logs[0].TxIndex != 1 || logs[0].Index != 2 {
+		t.Fatalf("decoded log = %+v", logs[0].Log)
+	}
+}

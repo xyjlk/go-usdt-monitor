@@ -6,6 +6,7 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
@@ -112,6 +113,47 @@ type Header struct {
 	Hash       common.Hash // Canonical block hash.
 	ParentHash common.Hash // Parent block hash.
 	Time       time.Time   // Block timestamp, UTC.
+}
+
+// Log is an eth_getLogs result. Some providers (Infura and Tron JSON-RPC)
+// include a non-standard blockTimestamp field. When present, the scanner can
+// avoid an extra eth_getBlockByNumber request for every block containing logs.
+type Log struct {
+	types.Log
+	BlockTimestamp uint64
+}
+
+// UnmarshalJSON accepts both standard Ethereum logs and provider-specific
+// blockTimestamp extensions.
+func (l *Log) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Address          common.Address `json:"address"`
+		Topics           []common.Hash  `json:"topics"`
+		Data             hexutil.Bytes  `json:"data"`
+		BlockNumber      hexutil.Uint64 `json:"blockNumber"`
+		TransactionHash  common.Hash    `json:"transactionHash"`
+		TransactionIndex hexutil.Uint   `json:"transactionIndex"`
+		BlockHash        common.Hash    `json:"blockHash"`
+		LogIndex         hexutil.Uint   `json:"logIndex"`
+		Removed          bool           `json:"removed"`
+		BlockTimestamp   hexutil.Uint64 `json:"blockTimestamp"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	l.Log = types.Log{
+		Address:     raw.Address,
+		Topics:      raw.Topics,
+		Data:        raw.Data,
+		BlockNumber: uint64(raw.BlockNumber),
+		TxHash:      raw.TransactionHash,
+		TxIndex:     uint(raw.TransactionIndex),
+		BlockHash:   raw.BlockHash,
+		Index:       uint(raw.LogIndex),
+		Removed:     raw.Removed,
+	}
+	l.BlockTimestamp = uint64(raw.BlockTimestamp)
+	return nil
 }
 
 // Config configures one RPC client.
@@ -271,7 +313,7 @@ func (c *Client) HeaderByNumber(ctx context.Context, number uint64) (Header, err
 //
 // Only the event signature is placed in topics; no indexed address filters are
 // added.
-func (c *Client) FilterLogs(ctx context.Context, address common.Address, from, to uint64, topic common.Hash) ([]types.Log, error) {
+func (c *Client) FilterLogs(ctx context.Context, address common.Address, from, to uint64, topic common.Hash) ([]Log, error) {
 	if from > to {
 		return nil, fmt.Errorf("rpc: invalid block range %d-%d", from, to)
 	}
@@ -287,12 +329,12 @@ func (c *Client) FilterLogs(ctx context.Context, address common.Address, from, t
 		Topics:    []any{topic},
 	}
 
-	var logs []types.Log
+	var logs []Log
 	if err := c.call(ctx, "eth_getLogs", &logs, filter); err != nil {
 		return nil, err
 	}
 	if logs == nil {
-		logs = []types.Log{}
+		logs = []Log{}
 	}
 	return logs, nil
 }

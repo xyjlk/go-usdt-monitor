@@ -313,7 +313,7 @@ Complete runnable example:
 | `BlockHash` | `common.Hash` | Canonical block hash at scan time. |
 | `TxIndex` | `uint` | Transaction index in the block. |
 | `LogIndex` | `uint` | Log index in the block. |
-| `Timestamp` | `time.Time` | Block timestamp, UTC. |
+| `Timestamp` | `time.Time` | Block timestamp, UTC. Zero only when `TimestampMode: none` and the provider omits `blockTimestamp`. |
 | `Confirmations` | `uint64` | `latestBlock - BlockNumber + 1` at scan time. |
 | `Status` | `EventStatus` | `confirmed` when `Confirmations >= required`; otherwise `pending`. |
 
@@ -342,6 +342,7 @@ mutate an already-delivered event; it reports a replacement through `OnReorg`.
 | `GrowThreshold` | `100` | Grow range when a chunk has fewer logs. |
 | `ShrinkThreshold` | `5000` | Halve range when a chunk has more logs. |
 | `ReorgDepth` | `128` | In-memory block-hash history for reorg lookup. |
+| `TimestampMode` | `auto` | `auto` uses log `blockTimestamp`; `block` always fetches headers; `none` skips headers. |
 | `StaggerDelay` | `250ms` | Per-chain startup offset. |
 | `PollJitter` | `0.1` | Random fraction added to each poll interval. |
 | `RequestTimeout` | `30s` | Timeout for one RPC HTTP attempt. |
@@ -392,9 +393,11 @@ and [pricing page](https://docs.infura.io/get-started/pricing) consulted on
 
 Infura Free is **500 credits/second** and 3,000,000 credits/day at that time.
 Verify the current values for your plan; they are configuration, not SDK
-constants. A typical confirmed scan cycle per chain costs at least
-`80 + 80 + 80 + 255 = 495` credits before block-timestamp lookups, so the
-shared limiter matters as soon as more than one chain is active.
+constants. A typical scan cycle per chain now costs approximately
+`80 (blockNumber) + 80 (target header) + 255 (getLogs) + 80 (reorg check) = 495`
+credits, plus one `eth_getLogs` per extra chunk. Previously, each block with
+logs also triggered an 80-credit timestamp header; v0.1.4 removes that cost on
+Infura and Tron by reading the `blockTimestamp` returned by `eth_getLogs`.
 
 `CreditBurst` is retained for backward compatibility and is validated, but the
 rolling window and smoothing determine actual scheduling. New code should set
@@ -531,9 +534,33 @@ client-side range shrinking will fix a key-side limit.
 - Range-too-large and too-many-results errors halve the range.
 - HTTP 429 / JSON-RPC `-32005` rate limits trigger exponential backoff; they do
   **not** shrink the block range.
-- Timestamps are fetched only for blocks that contain matching logs and are
-  cached by block number.
+- Provider log timestamps (`blockTimestamp`) are used when available, so no
+  per-block header request is needed on Infura or Tron. `TimestampMode: block`
+  restores the older per-block `eth_getBlockByNumber` behavior; `TimestampMode:
+  none` avoids those requests entirely.
+- `eth_getBlockByNumber` is otherwise used only for the target safe-head hash
+  (one call per poll) and the cursor reorg check (one call per poll), with a
+  fallback timestamp lookup only when the provider omits `blockTimestamp`.
 - Successful low-volume chunks grow the range up to `MaxBlockRange`.
+
+### Why not use eth_getFilterLogs?
+
+`eth_getFilterLogs` cannot replace `eth_getBlockByNumber`:
+
+- A filter is stateful: you must create it with `eth_newFilter`, keep the filter
+  ID, and handle expiry/restart. This conflicts with the SDK's stateless
+  in-memory cursor and multi-chain restart behavior.
+- Filter APIs return the same logs, not block timestamps. You would still need
+  block headers for `Timestamp`.
+- Filter support and semantics vary by provider; Tron JSON-RPC compatibility is
+  not guaranteed across providers.
+- `eth_getFilterChanges` can be cheaper per poll, but it introduces a stateful
+  subscription lifecycle and does not remove the timestamp requirement.
+
+The chosen design is therefore: **stateless `eth_getLogs` + provider
+`blockTimestamp` + one target-header call and one reorg-check call per poll.**
+`eth_getBlockByNumber` remains necessary only for cursor hashes, reorg
+verification, and fallback timestamps.
 
 ## Confirmations and chain reorganizations
 
