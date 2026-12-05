@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-05
+
+### Changed
+
+- `eth_getLogs` `-32005` query timeouts and result overflow are now classified
+  as range errors, so the scanner shrinks the block range instead of retrying
+  the same request up to six times.
+- `BlockRange` and `MaxBlockRange` now default to 1000 blocks, so a 3-minute
+  window on fast chains such as Arbitrum fits in one `eth_getLogs` call.
+- The scanner uses the block hashes included in `eth_getLogs` as reorg anchors
+  and no longer requests the target header on every poll. The cursor advances to
+  the highest block that returned logs; trailing blocks are re-scanned on the
+  next poll so a reorg cannot hide a transfer there. A target header is fetched
+  only when a cycle spans at least one full chunk.
+- Reorg detection binary-searches cached log block hashes instead of walking
+  back one block per request.
+
+### Fixed
+
+- Rate-limit messages such as `Too Many Requests` are matched before the
+  generic range heuristics, so they still back off instead of shrinking the
+  range. `-32005` without a rate-limit message is treated as a range
+  constraint.
+
+### Docs
+
+- Updated the documented credit cost per cycle (415 instead of 495), the
+  defaults, and the adaptive scan behavior in both READMEs.
+
 ## [0.1.5] - 2026-11-30
 
 ### Added
@@ -123,7 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English and Chinese documentation, runnable examples, CI, issue templates,
   and pull request template.
 
-[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/xyjlk/go-usdt-monitor/compare/v0.1.2...v0.1.3
