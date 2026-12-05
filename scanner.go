@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
+	"sort"
 	"strings"
 	"time"
 
@@ -259,18 +260,26 @@ func (s *chainScanner) poll(ctx context.Context) error {
 		return nil
 	}
 
-	targetHeader, err := s.client.HeaderByNumber(ctx, target)
-	if err != nil {
-		return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "target header", Err: err}
-	}
-	if targetHeader.Hash == (common.Hash{}) {
-		return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "target header", Err: fmt.Errorf("provider returned an empty block hash")}
-	}
-	// Reuse the target header for timestamp resolution when a matching log is
-	// in this range; this avoids a duplicate header call. TimestampNone keeps
-	// timestamps empty unless the provider supplies blockTimestamp.
-	if s.spec.mode != TimestampNone {
-		s.timestampCache[target] = cachedBlock{hash: targetHeader.Hash, time: targetHeader.Time}
+	// When this cycle spans at least one full chunk, fetch the target header
+	// before scanning so it can anchor a possibly log-free tail. Fetching before
+	// the scan means a reorg that happens during the scan is detected next
+	// cycle; without this anchor a quiet range would be re-read as an
+	// ever-growing multi-chunk query.
+	var targetAnchor uint64
+	var targetHash common.Hash
+	if target-s.cursor >= s.blockRange {
+		header, err := s.client.HeaderByNumber(ctx, target)
+		if err != nil {
+			return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "target header", Err: err}
+		}
+		if header.Hash == (common.Hash{}) {
+			return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "target header", Err: fmt.Errorf("provider returned an empty block hash")}
+		}
+		targetAnchor = target
+		targetHash = header.Hash
+		if s.spec.mode != TimestampNone {
+			s.timestampCache[target] = cachedBlock{hash: header.Hash, time: header.Time}
+		}
 	}
 
 	maxLogs := 0
@@ -309,10 +318,16 @@ func (s *chainScanner) poll(ctx context.Context) error {
 		from = end + 1
 	}
 
-	s.cursor = target
-	s.cursorHash = targetHeader.Hash
-	s.hasCursor = true
-	s.hashCache[target] = targetHeader.Hash
+	// The cursor advances to the highest block that returned logs (see
+	// handleLogs), because that hash is free and is enough to detect a reorg.
+	// Blocks after it are scanned again next cycle. When a chunk-spanning cycle
+	// fetched the target header, it anchors the tail instead.
+	if targetAnchor > s.cursor {
+		s.cursor = targetAnchor
+		s.cursorHash = targetHash
+		s.hasCursor = true
+		s.hashCache[targetAnchor] = targetHash
+	}
 	s.trimCaches()
 
 	if rangeConstrained {
@@ -475,6 +490,29 @@ func (s *chainScanner) handleLogs(ctx context.Context, logs []rpc.Log, from, to,
 			return err
 		}
 	}
+
+	// Every log carries the canonical block hash, so this chunk provides free
+	// reorg anchors. Advancing to the highest one keeps the processed interval
+	// contiguous; the tail after it is re-scanned next cycle.
+	var highest uint64
+	var highestHash common.Hash
+	found := false
+	for _, log := range logs {
+		if log.Removed || log.BlockHash == (common.Hash{}) {
+			continue
+		}
+		s.hashCache[log.BlockNumber] = log.BlockHash
+		if !found || log.BlockNumber >= highest {
+			highest = log.BlockNumber
+			highestHash = log.BlockHash
+			found = true
+		}
+	}
+	if found && highest > s.cursor {
+		s.cursor = highest
+		s.cursorHash = highestHash
+		s.hasCursor = true
+	}
 	return nil
 }
 
@@ -498,22 +536,32 @@ func (s *chainScanner) checkReorg(ctx context.Context) error {
 	matchedCursor := lower - 1
 	matchedHash := common.Hash{}
 
-	for n := oldCursor - 1; ; n-- {
-		if n < lower {
-			break
+	// Cached hashes come from eth_getLogs and cost nothing. A cached block is
+	// canonical for every height below the fork and non-canonical at or above
+	// it, so the predicate is monotonic and a binary search finds the highest
+	// canonical ancestor with O(log n) header requests instead of walking back
+	// one block at a time.
+	heights := make([]uint64, 0, len(s.hashCache))
+	for n := range s.hashCache {
+		if n >= lower && n < oldCursor {
+			heights = append(heights, n)
 		}
+	}
+	sort.Slice(heights, func(i, j int) bool { return heights[i] < heights[j] })
+	for lo, hi := 0, len(heights)-1; lo <= hi; {
+		mid := lo + (hi-lo)/2
+		n := heights[mid]
 		canonical, err := s.client.HeaderByNumber(ctx, n)
 		if err != nil {
 			return &ChainError{ChainID: s.spec.chainID, ChainName: s.spec.name, Op: "reorg check", Err: err}
 		}
-		if cached, ok := s.hashCache[n]; ok && cached == canonical.Hash {
+		if canonical.Hash == s.hashCache[n] {
 			fork = n + 1
 			matchedCursor = n
 			matchedHash = canonical.Hash
-			break
-		}
-		if n == 0 {
-			break
+			lo = mid + 1
+		} else {
+			hi = mid - 1
 		}
 	}
 

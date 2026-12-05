@@ -75,7 +75,7 @@ func main() {
 		},
 		PollInterval:   30 * time.Second,
 		Confirmations:  12,
-		BlockRange:     50,
+		BlockRange:     1000,
 		MinBlockRange:  1,
 		MaxBlockRange:  1000,
 		ReorgDepth:     128,

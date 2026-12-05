@@ -34,8 +34,8 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 	if cfg.confirmations != 12 {
 		t.Errorf("Confirmations = %d, want 12", cfg.confirmations)
 	}
-	if cfg.blockRange != 50 {
-		t.Errorf("BlockRange = %d, want 50", cfg.blockRange)
+	if cfg.blockRange != 1000 {
+		t.Errorf("BlockRange = %d, want 1000", cfg.blockRange)
 	}
 	if cfg.minBlockRange != 1 {
 		t.Errorf("MinBlockRange = %d, want 1", cfg.minBlockRange)

@@ -336,7 +336,7 @@ mutate an already-delivered event; it reports a replacement through `OnReorg`.
 |---|---|---|
 | `PollInterval` | `30s` | Target delay between scan cycles. |
 | `Confirmations` | `12` | Required confirmation depth. |
-| `BlockRange` | `50` | Initial `eth_getLogs` range in blocks. |
+| `BlockRange` | `1000` | Initial `eth_getLogs` range in blocks. |
 | `MinBlockRange` | `1` | Minimum adaptive range. |
 | `MaxBlockRange` | `1000` | Maximum adaptive range. |
 | `GrowThreshold` | `100` | Grow range when a chunk has fewer logs. |
@@ -401,11 +401,12 @@ and [pricing page](https://docs.infura.io/get-started/pricing) consulted on
 Infura Free is **500 credits/second** and 3,000,000 credits/day at that time.
 Verify the current values for your plan; they are configuration, not SDK
 constants. A typical scan cycle per chain now costs approximately
-`80 (blockNumber) + 80 (target header) + 255 (getLogs) + 80 (reorg check) = 495`
-credits, plus one `eth_getLogs` per extra chunk. Previously, each block with
-logs also triggered an 80-credit timestamp header; v0.1.4 removes that cost on
-Infura Ethereum and Tron by reading the `blockTimestamp` returned by
-`eth_getLogs`. Infura Polygon/Arbitrum omit that field, so use
+`80 (blockNumber) + 255 (getLogs) + 80 (reorg check) = 415` credits, plus one
+`eth_getLogs` per extra chunk. The target block hash is taken from the
+`eth_getLogs` response instead of a separate header request. Previously, each
+block with logs also triggered an 80-credit timestamp header; v0.1.4 removes
+that cost on Infura Ethereum and Tron by reading the `blockTimestamp` returned
+by `eth_getLogs`. Infura Polygon/Arbitrum omit that field, so use
 `TimestampMode: none` if timestamps are not required.
 
 `CreditBurst` is retained for backward compatibility and is validated, but the
@@ -553,8 +554,9 @@ client-side range shrinking will fix a key-side limit.
   blocks after the in-memory cursor.
 - `eth_getLogs` is called once per chunk for the contract and the Transfer
   topic. Addresses are never placed in `topics[1]` or `topics[2]`.
-- Range-too-large and too-many-results errors halve the range.
-- HTTP 429 / JSON-RPC `-32005` rate limits trigger exponential backoff; they do
+- Range-too-large, too-many-results, and `-32005` query-timeout errors halve the
+  range and retry the same chunk; they are never retried unchanged.
+- HTTP 429 and JSON-RPC rate-limit messages trigger exponential backoff; they do
   **not** shrink the block range.
 - Provider log timestamps (`blockTimestamp`) are used when available. Infura
   supplies it on Ethereum, and Tron does too, so those chains avoid per-block
@@ -562,9 +564,11 @@ client-side range shrinking will fix a key-side limit.
   to `eth_getBlockByNumber` there. `TimestampMode: block` always fetches
   headers; `TimestampMode: none` avoids the fallback and leaves `Timestamp`
   zero when the provider has no log timestamp.
-- `eth_getBlockByNumber` is otherwise used only for the target safe-head hash
-  (one call per poll) and the cursor reorg check (one call per poll), with a
-  fallback timestamp lookup only when the provider omits `blockTimestamp`.
+- Log block hashes double as reorg anchors, so the cursor advances to the
+  highest block that returned logs. `eth_getBlockByNumber` is therefore used
+  only for the reorg check (one call per poll); a target header is fetched only
+  when the unverified tail after the last log block exceeds one chunk, which
+  keeps quiet ranges from being re-read as growing multi-chunk queries.
 - Successful low-volume chunks grow the range up to `MaxBlockRange`.
 
 ### Why not use eth_getFilterLogs?
@@ -582,7 +586,7 @@ client-side range shrinking will fix a key-side limit.
   subscription lifecycle and does not remove the timestamp requirement.
 
 The chosen design is therefore: **stateless `eth_getLogs` + provider
-`blockTimestamp` + one target-header call and one reorg-check call per poll.**
+`blockTimestamp` + log-hash reorg anchors with one reorg-check call per poll.**
 `eth_getBlockByNumber` remains necessary only for cursor hashes, reorg
 verification, and fallback timestamps.
 
@@ -623,9 +627,11 @@ depth was reached at scan time. Deep reorgs are still possible in principle.
 - Within one chain, events are delivered in `eth_getLogs` order and callbacks
   run sequentially. Different chains run concurrently; a slow callback on one
   chain does not block the others.
-- The cursor advances only after every chunk up to the safe target has been
-  fetched and every matching event has been successfully handled (or skipped
-  as malformed with a diagnostic).
+- The cursor advances to the highest block that returned logs, only after every
+  chunk up to the safe target has been fetched and every matching event has
+  been successfully handled (or skipped as malformed with a diagnostic). Blocks
+  after the last log block are re-scanned on the next poll, so a reorg cannot
+  hide a transfer there.
 - A failed callback is retried according to `CallbackRetry`. If all attempts
   fail, the cursor stays where it was; the next poll retries the same range and
   may redeliver earlier events in that range. Nothing is silently dropped while

@@ -179,11 +179,11 @@ func classify(method string, err error, sanitize func(string) string) *Error {
 	}
 
 	msg := sanitize(err.Error())
-	if isTimeoutMessage(msg) {
-		return &Error{Method: method, Kind: KindTimeout, Retryable: true, Message: msg}
-	}
 	if isRangeTooLargeMessage(msg) {
 		return &Error{Method: method, Kind: KindRangeTooLarge, Message: msg}
+	}
+	if isTimeoutMessage(msg) {
+		return &Error{Method: method, Kind: KindTimeout, Retryable: true, Message: msg}
 	}
 	if isRateLimitMessage(msg) {
 		return &Error{Method: method, Kind: KindRateLimited, Retryable: true, Message: msg}
@@ -218,14 +218,19 @@ func classifyHTTP(method string, status, code int, message string) *Error {
 }
 
 func classifyJSONRPC(method string, code int, message string) *Error {
-	if isTimeoutMessage(message) {
-		return &Error{Method: method, Kind: KindTimeout, Code: code, Retryable: true, Message: message}
+	// Rate limits must win over generic "too many ..." wording so that a
+	// "Too Many Requests" response is never mistaken for a range constraint.
+	if isRateLimitMessage(message) || code == 429 {
+		return &Error{Method: method, Kind: KindRateLimited, Code: code, Retryable: true, Message: message}
 	}
-	if isRangeTooLargeMessage(message) {
+	// Infura overloads -32005 for both result/range constraints and query
+	// timeouts. Both are fixed by shrinking the block range, so they must not be
+	// retried unchanged as transient timeouts or treated as rate limits.
+	if isRangeTooLargeMessage(message) || code == -32005 {
 		return &Error{Method: method, Kind: KindRangeTooLarge, Code: code, Message: message}
 	}
-	if isRateLimitMessage(message) || code == -32005 || code == 429 {
-		return &Error{Method: method, Kind: KindRateLimited, Code: code, Retryable: true, Message: message}
+	if isTimeoutMessage(message) {
+		return &Error{Method: method, Kind: KindTimeout, Code: code, Retryable: true, Message: message}
 	}
 
 	switch code {
@@ -261,6 +266,8 @@ func isRangeTooLargeMessage(message string) bool {
 	rangeResult := (strings.Contains(msg, "more than") || strings.Contains(msg, "too many")) &&
 		(strings.Contains(msg, "result") || strings.Contains(msg, "log"))
 	return rangeResult ||
+		strings.Contains(msg, "query timeout") ||
+		strings.Contains(msg, "query returned more than") ||
 		strings.Contains(msg, "response size") ||
 		strings.Contains(msg, "response too large") ||
 		strings.Contains(msg, "block range is too large") ||

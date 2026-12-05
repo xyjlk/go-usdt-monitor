@@ -243,6 +243,28 @@ func TestTooManyResultsIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestQueryTimeoutIsRangeErrorAndNotRetried(t *testing.T) {
+	var calls atomic.Int32
+	_, srv := newScriptedServer(t, func(method string, _ []json.RawMessage) (any, *jsonRPCError) {
+		calls.Add(1)
+		return nil, &jsonRPCError{Code: -32005, Message: "query timeout exceeded"}
+	})
+	c := newTestClient(t, srv.URL)
+	_, err := c.FilterLogs(context.Background(), common.Address{}, 1, 2, common.Hash{})
+	if err == nil {
+		t.Fatal("FilterLogs() error = nil, want error")
+	}
+	if KindOf(err) != KindRangeTooLarge {
+		t.Fatalf("KindOf() = %q, want %q (err: %v)", KindOf(err), KindRangeTooLarge, err)
+	}
+	if IsRetryable(err) {
+		t.Fatal("IsRetryable() = true, want false (the scanner must shrink the range instead)")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1 (no retry for query timeout)", calls.Load())
+	}
+}
+
 func TestHTTP500IsRetriedThenFails(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

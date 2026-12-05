@@ -428,7 +428,7 @@ func TestScannerFirstScanDeliversConfirmedTransfer(t *testing.T) {
 		t.Fatalf("topic = %s, want Transfer topic", calls[0].topic)
 	}
 	if f.headerCallCount(89) != 1 {
-		t.Fatalf("header calls for block 89 = %d, want 1 (target header reused for timestamp)", f.headerCallCount(89))
+		t.Fatalf("header calls for block 89 = %d, want 1 (timestamp fallback; synchronous log delivery)", f.headerCallCount(89))
 	}
 }
 
@@ -511,8 +511,10 @@ func TestScannerShrinksRangeOnTooManyResults(t *testing.T) {
 	if err := s.poll(context.Background()); err != nil {
 		t.Fatalf("poll() error = %v", err)
 	}
-	if s.cursor != 109 {
-		t.Fatalf("cursor = %d, want 109", s.cursor)
+	// The cursor stops at the highest block that returned logs. The trailing
+	// block 109 had no transfer and is intentionally re-scanned next cycle.
+	if s.cursor != 108 {
+		t.Fatalf("cursor = %d, want 108", s.cursor)
 	}
 	if got := len(sink.events()); got != 14 {
 		t.Fatalf("events = %d, want 14", got)
@@ -621,7 +623,7 @@ func TestScannerTimestampCacheAvoidsDuplicateHeaderCalls(t *testing.T) {
 		t.Fatalf("poll() error = %v", err)
 	}
 	if got := f.headerCallCount(89); got != 1 {
-		t.Fatalf("header calls = %d, want 1 (target header reused for both timestamp events)", got)
+		t.Fatalf("header calls = %d, want 1 (one timestamp lookup cached for both events)", got)
 	}
 }
 
@@ -698,6 +700,15 @@ func TestScannerGrowsRangeAfterEmptyChunks(t *testing.T) {
 	if s.blockRange != 20 {
 		t.Fatalf("blockRange = %d, want 20 after empty chunks", s.blockRange)
 	}
+	// The quiet tail (94 -> 105) exceeds one chunk, so it is re-anchored with a
+	// single header request instead of being re-read as a growing multi-chunk
+	// query on every cycle.
+	if s.cursor != 105 {
+		t.Fatalf("cursor = %d, want 105 after quiet-tail re-anchor", s.cursor)
+	}
+	if got := f.headerCallCount(105); got != 1 {
+		t.Fatalf("target header calls = %d, want 1", got)
+	}
 }
 
 func TestScannerUsesOnChainDecimals(t *testing.T) {
@@ -756,8 +767,8 @@ func TestScannerUsesLogTimestampWithoutHeader(t *testing.T) {
 	if events[0].Timestamp != f.blocks[89].timestamp {
 		t.Fatalf("Timestamp = %s, want %s", events[0].Timestamp, f.blocks[89].timestamp)
 	}
-	if got := f.headerCallCount(89); got != 1 {
-		t.Fatalf("header calls for block 89 = %d, want 1 (target only; timestamp came from eth_getLogs)", got)
+	if got := f.headerCallCount(89); got != 0 {
+		t.Fatalf("header calls for block 89 = %d, want 0 (timestamp came from eth_getLogs; no target header request)", got)
 	}
 }
 
@@ -795,8 +806,8 @@ func TestScannerTimestampNoneUsesLogTimestampOrZero(t *testing.T) {
 	if len(events) != 1 || !events[0].Timestamp.IsZero() {
 		t.Fatalf("events = %+v, want one event with zero timestamp", events)
 	}
-	if got := f.headerCallCount(89); got != 1 {
-		t.Fatalf("header calls = %d, want 1 (target only)", got)
+	if got := f.headerCallCount(89); got != 0 {
+		t.Fatalf("header calls = %d, want 0 (no target or timestamp header requests)", got)
 	}
 }
 
@@ -817,7 +828,7 @@ func TestScannerUsesLogTimestampsForMultipleBlocks(t *testing.T) {
 	if got := f.headerCallCount(89); got != 0 {
 		t.Fatalf("header calls for block 89 = %d, want 0 (log timestamp used)", got)
 	}
-	if got := f.headerCallCount(90); got != 1 {
-		t.Fatalf("header calls for target block 90 = %d, want 1 (target hash)", got)
+	if got := f.headerCallCount(90); got != 0 {
+		t.Fatalf("header calls for target block 90 = %d, want 0 (log timestamp used; no target header request)", got)
 	}
 }

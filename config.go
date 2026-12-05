@@ -83,7 +83,7 @@ type Config struct {
 	// queries blocks with at least this many confirmations. Default: 12.
 	Confirmations uint64
 
-	// BlockRange is the initial eth_getLogs block range. Default: 50.
+	// BlockRange is the initial eth_getLogs block range. Default: 1000.
 	BlockRange uint64
 	// MinBlockRange is the minimum adaptive range. Default: 1.
 	MinBlockRange uint64
@@ -191,7 +191,7 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 
 	blockRange := cfg.BlockRange
 	if blockRange == 0 {
-		blockRange = 50
+		blockRange = 1000
 	}
 	minRange := cfg.MinBlockRange
 	if minRange == 0 {
