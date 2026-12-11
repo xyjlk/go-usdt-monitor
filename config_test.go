@@ -85,10 +85,15 @@ func TestNormalizeConfigPreservesExplicitValues(t *testing.T) {
 	cfg.CallbackRetry.MaxAttempts = 1
 	cfg.CallbackRetry.InitialDelay = time.Millisecond
 	cfg.CallbackRetry.MaxDelay = time.Millisecond
+	cfg.Chains[0].BlockRange = 25
+	cfg.Chains[0].MaxBlockRange = 30
 
 	got, err := normalizeConfig(cfg)
 	if err != nil {
 		t.Fatalf("normalizeConfig() error = %v", err)
+	}
+	if got.chains[0].block != 25 || got.chains[0].maxBlock != 30 {
+		t.Fatalf("chain range overrides = %d/%d, want 25/30", got.chains[0].block, got.chains[0].maxBlock)
 	}
 	if got.pollInterval != cfg.PollInterval || got.confirmations != cfg.Confirmations ||
 		got.blockRange != cfg.BlockRange || got.minBlockRange != cfg.MinBlockRange ||
@@ -126,6 +131,16 @@ func TestNormalizeConfigErrors(t *testing.T) {
 		{name: "bad range", modify: func(c *Config) {
 			c.BlockRange, c.MinBlockRange, c.MaxBlockRange = 100, 10, 50
 		}, want: "BlockRange"},
+		{name: "chain range above chain max", modify: func(c *Config) {
+			c.MinBlockRange = 1
+			c.MaxBlockRange = 1000
+			c.BlockRange = 100
+			c.Chains[0].MaxBlockRange = 50
+		}, want: "Chains[0].BlockRange"},
+		{name: "chain max below min", modify: func(c *Config) {
+			c.MinBlockRange = 10
+			c.Chains[0].MaxBlockRange = 5
+		}, want: "Chains[0].MaxBlockRange"},
 		{name: "bad thresholds", modify: func(c *Config) {
 			c.GrowThreshold, c.ShrinkThreshold = 100, 50
 		}, want: "threshold"},

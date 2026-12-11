@@ -20,14 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests in the same instant and tripping per-second 429 limits.
   `Monitor.LimiterStats()` now reports `MinRequestInterval`, `PacedWaits`,
   `TotalPaceWait`, and `LastPaceWait`.
+- `ChainConfig.BlockRange` and `ChainConfig.MaxBlockRange` override the global
+  `eth_getLogs` range for one chain, so a provider with a hard block-span cap
+  (such as Chainstack Developer's 100-block limit) does not force smaller
+  batches on every other chain.
 
 ### Changed
 
-- Gateway defaults now target low-credit operation: `pollInterval` 3m,
-  `blockRange`/`maxBlockRange` 2000, `staggerDelay` 1s. `timestampMode`
-  defaults to `auto` on Ethereum and Tron and to `none` on other chains, so
-  providers without log timestamps no longer trigger one header request per
-  block containing logs. A chain entry can override `timestampMode`.
+- Gateway defaults now target low-credit operation and larger single requests:
+  `pollInterval` 3m, `blockRange` 2000, `maxBlockRange` 10000,
+  `growThreshold` 5000, `shrinkThreshold` 10000, `staggerDelay` 1s.
+  `timestampMode` defaults to `auto` on Ethereum and Tron and to `none` on other
+  chains, so providers without log timestamps no longer trigger one header
+  request per block containing logs. A chain entry can override
+  `timestampMode`, `blockRange`, and `maxBlockRange`.
 - The gateway websocket send buffer is larger, so an unfiltered all-chain
   subscriber can drain the burst produced by a 3-minute scan cycle without
   dropping events.

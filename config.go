@@ -41,6 +41,15 @@ type ChainConfig struct {
 	TokenSymbol string
 	// TokenDecimals optionally overrides on-chain decimals() detection.
 	TokenDecimals *uint8
+	// BlockRange optionally overrides Config.BlockRange for this chain's
+	// eth_getLogs chunk size. Zero inherits the global value. It must satisfy
+	// MinBlockRange <= BlockRange <= MaxBlockRange.
+	BlockRange uint64
+	// MaxBlockRange optionally overrides Config.MaxBlockRange for this chain.
+	// Zero inherits the global value. Chains on providers with a hard range cap
+	// (for example Chainstack Developer's 100-block eth_getLogs limit) should
+	// set this to that cap.
+	MaxBlockRange uint64
 	// TimestampMode optionally overrides Config.TimestampMode for this chain.
 	// Empty inherits the global setting.
 	TimestampMode TimestampMode
@@ -138,6 +147,8 @@ type chainSpec struct {
 	symbol   string
 	decimals *uint8
 	mode     TimestampMode
+	block    uint64
+	maxBlock uint64
 }
 
 type runtimeConfig struct {
@@ -357,6 +368,27 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 			}
 		}
 
+		chainBlockRange := blockRange
+		if chainCfg.BlockRange > 0 {
+			chainBlockRange = chainCfg.BlockRange
+		}
+		chainMaxBlockRange := maxRange
+		if chainCfg.MaxBlockRange > 0 {
+			chainMaxBlockRange = chainCfg.MaxBlockRange
+		}
+		if chainMaxBlockRange < minRange {
+			return nil, &ConfigError{
+				Field: fmt.Sprintf("Chains[%d].MaxBlockRange", i),
+				Err:   fmt.Errorf("%d is smaller than MinBlockRange %d", chainMaxBlockRange, minRange),
+			}
+		}
+		if chainBlockRange < minRange || chainBlockRange > chainMaxBlockRange {
+			return nil, &ConfigError{
+				Field: fmt.Sprintf("Chains[%d].BlockRange", i),
+				Err:   fmt.Errorf("%d is outside [%d, %d]", chainBlockRange, minRange, chainMaxBlockRange),
+			}
+		}
+
 		chains = append(chains, chainSpec{
 			chainID:  chainCfg.ChainID,
 			name:     name,
@@ -366,6 +398,8 @@ func normalizeConfig(cfg Config) (*runtimeConfig, error) {
 			symbol:   chainCfg.TokenSymbol,
 			decimals: decimals,
 			mode:     mode,
+			block:    chainBlockRange,
+			maxBlock: chainMaxBlockRange,
 		})
 	}
 

@@ -293,11 +293,41 @@ requests are spaced by `minRequestInterval` instead of firing in the same
 second.
 
 Gateway defaults are tuned for low-credit operation: `pollInterval` 3m,
-`blockRange`/`maxBlockRange` 2000, `staggerDelay` 1s, and `confirmations` 12.
+`blockRange` 2000, `maxBlockRange` 10000, `growThreshold` 5000,
+`shrinkThreshold` 10000, `staggerDelay` 1s, and `confirmations` 12.
 `timestampMode` defaults to `auto` on Ethereum and Tron, where the provider
 includes the log timestamp, and to `none` on other chains, which avoids one
 `eth_getBlockByNumber` request per block with logs. Set `timestampMode`
 globally or inside a chain entry to override it.
+
+### Provider limits used for request sizing
+
+Free-plan `eth_getLogs` limits verified on 2026-12-11:
+
+| Provider / plan | `eth_getLogs` limit |
+|---|---|
+| Infura Free | 10,000 results per query, 10 s query duration, no documented block-range cap; 255 credits per call |
+| Chainstack Developer (free) | 100 blocks per query; 25 requests/second |
+
+Because the limits differ, the range is configurable per chain. The gateway
+defaults (2000 initial, 10000 maximum) suit Infura-style endpoints, where the
+result count and query duration are the real caps. A Chainstack Developer
+chain must override both values to 100:
+
+```json
+{
+  "chainId": 728126428,
+  "name": "Tron",
+  "tokenAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+  "blockRange": 100,
+  "maxBlockRange": 100
+}
+```
+
+`growThreshold` 5000 and `shrinkThreshold` 10000 keep the adaptive range near
+the provider's result cap, so the scanner stops splitting at the old
+5,000-log boundary and each request carries as much data as the free plan
+allows.
 
 ### WebSocket protocol
 
@@ -444,6 +474,12 @@ Retry defaults: 6 attempts, 500ms initial delay, 20s maximum delay, multiplier
 Token metadata is read from the contract. If a non-standard token cannot
 return `symbol()` or `decimals()`, set `TokenSymbol` and/or `TokenDecimals` in
 `ChainConfig` to skip those calls.
+
+`ChainConfig.BlockRange` and `ChainConfig.MaxBlockRange` override the global
+`eth_getLogs` range for one chain. Use them when a provider caps the query by
+block span (for example Chainstack Developer's 100-block limit); otherwise the
+global range applies. The adaptive growth and shrink bounds stay per chain, so
+one restrictive provider does not force smaller batches on the others.
 
 To eliminate per-block timestamp headers on providers such as Polygon/Arbitrum
 that omit `blockTimestamp`, override the mode for those chains:

@@ -23,10 +23,12 @@ const defaultListen = "127.0.0.1:8787"
 // a block range that covers a fast 3-minute window, and a one-second startup
 // offset between chains so their first requests do not bunch.
 const (
-	defaultPollInterval  = 3 * time.Minute
-	defaultBlockRange    = 2000
-	defaultMaxBlockRange = 2000
-	defaultStaggerDelay  = time.Second
+	defaultPollInterval    = 3 * time.Minute
+	defaultBlockRange      = 2000
+	defaultMaxBlockRange   = 10000
+	defaultGrowThreshold   = 5000
+	defaultShrinkThreshold = 10000
+	defaultStaggerDelay    = time.Second
 )
 
 // Duration accepts either a Go duration string ("3m", "250ms") or a number of
@@ -97,23 +99,30 @@ type fileChain struct {
 	TokenSymbol   string `json:"tokenSymbol"`
 	TokenDecimals *uint8 `json:"tokenDecimals"`
 	TimestampMode string `json:"timestampMode"`
+	// BlockRange and MaxBlockRange override the gateway-wide eth_getLogs range
+	// for this chain. Set both to 100 on Chainstack Developer endpoints, whose
+	// free plan rejects ranges above 100 blocks.
+	BlockRange    uint64 `json:"blockRange"`
+	MaxBlockRange uint64 `json:"maxBlockRange"`
 }
 
 // fileConfig is the JSON configuration accepted by the gateway.
 type fileConfig struct {
-	Listen         string                  `json:"listen"`
-	PollInterval   Duration                `json:"pollInterval"`
-	Confirmations  uint64                  `json:"confirmations"`
-	BlockRange     uint64                  `json:"blockRange"`
-	MinBlockRange  uint64                  `json:"minBlockRange"`
-	MaxBlockRange  uint64                  `json:"maxBlockRange"`
-	ReorgDepth     uint64                  `json:"reorgDepth"`
-	TimestampMode  string                  `json:"timestampMode"`
-	StaggerDelay   Duration                `json:"staggerDelay"`
-	PollJitter     *float64                `json:"pollJitter"`
-	RequestTimeout Duration                `json:"requestTimeout"`
-	Providers      map[string]fileProvider `json:"providers"`
-	Chains         []fileChain             `json:"chains"`
+	Listen          string                  `json:"listen"`
+	PollInterval    Duration                `json:"pollInterval"`
+	Confirmations   uint64                  `json:"confirmations"`
+	BlockRange      uint64                  `json:"blockRange"`
+	MinBlockRange   uint64                  `json:"minBlockRange"`
+	MaxBlockRange   uint64                  `json:"maxBlockRange"`
+	GrowThreshold   int                     `json:"growThreshold"`
+	ShrinkThreshold int                     `json:"shrinkThreshold"`
+	ReorgDepth      uint64                  `json:"reorgDepth"`
+	TimestampMode   string                  `json:"timestampMode"`
+	StaggerDelay    Duration                `json:"staggerDelay"`
+	PollJitter      *float64                `json:"pollJitter"`
+	RequestTimeout  Duration                `json:"requestTimeout"`
+	Providers       map[string]fileProvider `json:"providers"`
+	Chains          []fileChain             `json:"chains"`
 }
 
 // chainSummary is exposed by /healthz so callers can confirm what is being
@@ -174,6 +183,34 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 		providers[name] = provider.toRPC()
 	}
 
+	pollInterval := fc.PollInterval.value()
+	if pollInterval == 0 {
+		pollInterval = defaultPollInterval
+	}
+	blockRange := fc.BlockRange
+	if blockRange == 0 {
+		blockRange = defaultBlockRange
+	}
+	maxBlockRange := fc.MaxBlockRange
+	if maxBlockRange == 0 {
+		maxBlockRange = defaultMaxBlockRange
+		if blockRange > maxBlockRange {
+			maxBlockRange = blockRange
+		}
+	}
+	growThreshold := fc.GrowThreshold
+	if growThreshold == 0 {
+		growThreshold = defaultGrowThreshold
+	}
+	shrinkThreshold := fc.ShrinkThreshold
+	if shrinkThreshold == 0 {
+		shrinkThreshold = defaultShrinkThreshold
+	}
+	staggerDelay := fc.StaggerDelay.value()
+	if staggerDelay == 0 {
+		staggerDelay = defaultStaggerDelay
+	}
+
 	chains := make([]monitor.ChainConfig, 0, len(fc.Chains))
 	summaries := make([]chainSummary, 0, len(fc.Chains))
 	for i, c := range fc.Chains {
@@ -212,6 +249,18 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 			mode = string(defaultTimestampMode(c.ChainID))
 		}
 
+		chainBlockRange := c.BlockRange
+		if chainBlockRange == 0 {
+			chainBlockRange = blockRange
+		}
+		chainMaxBlockRange := c.MaxBlockRange
+		if chainMaxBlockRange == 0 {
+			chainMaxBlockRange = maxBlockRange
+		}
+		if chainBlockRange > chainMaxBlockRange {
+			chainBlockRange = chainMaxBlockRange
+		}
+
 		chains = append(chains, monitor.ChainConfig{
 			ChainID:       c.ChainID,
 			Name:          name,
@@ -220,6 +269,8 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 			Provider:      strings.TrimSpace(c.Provider),
 			TokenSymbol:   c.TokenSymbol,
 			TokenDecimals: c.TokenDecimals,
+			BlockRange:    chainBlockRange,
+			MaxBlockRange: chainMaxBlockRange,
 			TimestampMode: monitor.TimestampMode(mode),
 		})
 		summaries = append(summaries, chainSummary{
@@ -230,38 +281,20 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 		})
 	}
 
-	pollInterval := fc.PollInterval.value()
-	if pollInterval == 0 {
-		pollInterval = defaultPollInterval
-	}
-	blockRange := fc.BlockRange
-	if blockRange == 0 {
-		blockRange = defaultBlockRange
-	}
-	maxBlockRange := fc.MaxBlockRange
-	if maxBlockRange == 0 {
-		maxBlockRange = defaultMaxBlockRange
-		if blockRange > maxBlockRange {
-			maxBlockRange = blockRange
-		}
-	}
-	staggerDelay := fc.StaggerDelay.value()
-	if staggerDelay == 0 {
-		staggerDelay = defaultStaggerDelay
-	}
-
 	cfg := monitor.Config{
-		Chains:         chains,
-		Providers:      providers,
-		PollInterval:   pollInterval,
-		Confirmations:  fc.Confirmations,
-		BlockRange:     blockRange,
-		MinBlockRange:  fc.MinBlockRange,
-		MaxBlockRange:  maxBlockRange,
-		ReorgDepth:     fc.ReorgDepth,
-		TimestampMode:  monitor.TimestampMode(timestampMode),
-		StaggerDelay:   staggerDelay,
-		RequestTimeout: fc.RequestTimeout.value(),
+		Chains:          chains,
+		Providers:       providers,
+		PollInterval:    pollInterval,
+		Confirmations:   fc.Confirmations,
+		BlockRange:      blockRange,
+		MinBlockRange:   fc.MinBlockRange,
+		MaxBlockRange:   maxBlockRange,
+		GrowThreshold:   growThreshold,
+		ShrinkThreshold: shrinkThreshold,
+		ReorgDepth:      fc.ReorgDepth,
+		TimestampMode:   monitor.TimestampMode(timestampMode),
+		StaggerDelay:    staggerDelay,
+		RequestTimeout:  fc.RequestTimeout.value(),
 	}
 	if fc.PollJitter != nil {
 		cfg.PollJitter = *fc.PollJitter

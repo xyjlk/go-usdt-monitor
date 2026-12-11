@@ -53,6 +53,8 @@ type chainScanner struct {
 	decimals uint8
 
 	blockRange uint64
+	minRange   uint64
+	maxRange   uint64
 
 	cursor     uint64
 	cursorHash common.Hash
@@ -63,6 +65,14 @@ type chainScanner struct {
 }
 
 func newChainScanner(spec chainSpec, client chainClient, cfg *runtimeConfig, index int, onTransfer TransferHandler, onReorg ReorgHandler) *chainScanner {
+	blockRange := spec.block
+	if blockRange == 0 {
+		blockRange = cfg.blockRange
+	}
+	maxRange := spec.maxBlock
+	if maxRange == 0 {
+		maxRange = cfg.maxBlockRange
+	}
 	return &chainScanner{
 		spec:           spec,
 		client:         client,
@@ -72,7 +82,9 @@ func newChainScanner(spec chainSpec, client chainClient, cfg *runtimeConfig, ind
 		rng:            rand.New(rand.NewSource(time.Now().UnixNano() + int64(index)*7919)),
 		onTransfer:     onTransfer,
 		onReorg:        onReorg,
-		blockRange:     cfg.blockRange,
+		blockRange:     blockRange,
+		minRange:       cfg.minBlockRange,
+		maxRange:       maxRange,
 		hashCache:      make(map[uint64]common.Hash),
 		timestampCache: make(map[uint64]cachedBlock),
 	}
@@ -291,10 +303,10 @@ func (s *chainScanner) poll(ctx context.Context) error {
 		}
 		logs, err := s.client.FilterLogs(ctx, s.spec.token, from, end, parser.TransferTopic)
 		if err != nil {
-			if rpc.IsRangeTooLarge(err) && s.blockRange > s.cfg.minBlockRange {
+			if rpc.IsRangeTooLarge(err) && s.blockRange > s.minRange {
 				next := s.blockRange / 2
-				if next < s.cfg.minBlockRange {
-					next = s.cfg.minBlockRange
+				if next < s.minRange {
+					next = s.minRange
 				}
 				s.logger.Warn("eth_getLogs range too large; shrinking",
 					"chain_id", s.spec.chainID,
@@ -333,16 +345,16 @@ func (s *chainScanner) poll(ctx context.Context) error {
 	if rangeConstrained {
 		return nil
 	}
-	if maxLogs > s.cfg.shrinkThreshold && s.blockRange > s.cfg.minBlockRange {
+	if maxLogs > s.cfg.shrinkThreshold && s.blockRange > s.minRange {
 		next := s.blockRange / 2
-		if next < s.cfg.minBlockRange {
-			next = s.cfg.minBlockRange
+		if next < s.minRange {
+			next = s.minRange
 		}
 		s.blockRange = next
-	} else if maxLogs < s.cfg.growThreshold && s.blockRange < s.cfg.maxBlockRange {
+	} else if maxLogs < s.cfg.growThreshold && s.blockRange < s.maxRange {
 		next := s.blockRange * 2
-		if next > s.cfg.maxBlockRange || next < s.blockRange {
-			next = s.cfg.maxBlockRange
+		if next > s.maxRange || next < s.blockRange {
+			next = s.maxRange
 		}
 		s.blockRange = next
 	}

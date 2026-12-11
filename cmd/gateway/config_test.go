@@ -46,8 +46,11 @@ func TestLoadConfigAppliesDefaultsAndMetadata(t *testing.T) {
 	if cfg.Monitor.PollInterval != 3*time.Minute {
 		t.Fatalf("PollInterval = %s, want 3m", cfg.Monitor.PollInterval)
 	}
-	if cfg.Monitor.BlockRange != 2000 || cfg.Monitor.MaxBlockRange != 2000 {
-		t.Fatalf("BlockRange = %d/%d, want 2000/2000", cfg.Monitor.BlockRange, cfg.Monitor.MaxBlockRange)
+	if cfg.Monitor.BlockRange != 2000 || cfg.Monitor.MaxBlockRange != 10000 {
+		t.Fatalf("BlockRange = %d/%d, want 2000/10000", cfg.Monitor.BlockRange, cfg.Monitor.MaxBlockRange)
+	}
+	if cfg.Monitor.GrowThreshold != 5000 || cfg.Monitor.ShrinkThreshold != 10000 {
+		t.Fatalf("thresholds = %d/%d, want 5000/10000", cfg.Monitor.GrowThreshold, cfg.Monitor.ShrinkThreshold)
 	}
 	if cfg.Monitor.StaggerDelay != time.Second {
 		t.Fatalf("StaggerDelay = %s, want 1s", cfg.Monitor.StaggerDelay)
@@ -175,6 +178,30 @@ func TestTimestampModeDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestChainBlockRangeOverrides(t *testing.T) {
+	path := writeConfig(t, `{
+		"blockRange": 2000,
+		"maxBlockRange": 10000,
+		"chains": [
+			{"chainId": 1, "rpcUrl": "https://eth.example", "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7"},
+			{"chainId": 728126428, "rpcUrl": "https://tron.example/jsonrpc", "tokenAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "blockRange": 100, "maxBlockRange": 100},
+			{"chainId": 137, "rpcUrl": "https://polygon.example", "tokenAddress": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "maxBlockRange": 500}
+		]
+	}`)
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	want := [][2]uint64{{2000, 10000}, {100, 100}, {500, 500}}
+	for i, ranges := range want {
+		got := [2]uint64{cfg.Monitor.Chains[i].BlockRange, cfg.Monitor.Chains[i].MaxBlockRange}
+		if got != ranges {
+			t.Fatalf("chains[%d] range = %v, want %v", i, got, ranges)
+		}
+	}
+}
+
 func TestLoadConfigExpandsEnvironment(t *testing.T) {
 	t.Setenv("GATEWAY_TEST_RPC_URL", "https://mainnet.example/v3/secret")
 	path := writeConfig(t, `{
@@ -245,6 +272,9 @@ func TestExampleConfigIsValid(t *testing.T) {
 		if got := cfg.Monitor.Chains[i].TimestampMode; got != mode {
 			t.Fatalf("chains[%d] TimestampMode = %q, want %q", i, got, mode)
 		}
+	}
+	if cfg.Monitor.Chains[0].BlockRange != 2000 || cfg.Monitor.Chains[0].MaxBlockRange != 10000 {
+		t.Fatalf("chain range = %d/%d", cfg.Monitor.Chains[0].BlockRange, cfg.Monitor.Chains[0].MaxBlockRange)
 	}
 }
 

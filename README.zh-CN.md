@@ -230,11 +230,39 @@ Chainstack 及其他兼容 Provider 的写法相同：把 `rpcUrl` 换成对应�
 个 API Key 的链配置成同一个 `provider`。这样它们共享同一个限流器和请求节拍器，
 请求会按 `minRequestInterval` 错开，而不是在同一秒内一起发出。
 
-网关默认值按低 Credits 消耗设置：`pollInterval` 3 分钟、
-`blockRange`/`maxBlockRange` 2000、`staggerDelay` 1 秒、`confirmations` 12。
-`timestampMode` 在 Ethereum 和 Tron 上默认 `auto`（Provider 会返回日志时间戳），
-其他链默认 `none`，从而避免为每个有日志的区块额外请求一次
-`eth_getBlockByNumber`。可用全局或链级 `timestampMode` 覆盖。
+网关默认值按低 Credits 消耗设置：`pollInterval` 3 分钟、`blockRange` 2000、
+`maxBlockRange` 10000、`growThreshold` 5000、`shrinkThreshold` 10000、
+`staggerDelay` 1 秒、`confirmations` 12。`timestampMode` 在 Ethereum 和 Tron 上
+默认 `auto`（Provider 会返回日志时间戳），其他链默认 `none`，从而避免为每个有
+日志的区块额外请求一次 `eth_getBlockByNumber`。可用全局或链级 `timestampMode`
+覆盖。
+
+### Provider 免费账户的查询上限
+
+2026-12-11 核对的免费账户 `eth_getLogs` 限制：
+
+| Provider / 套餐 | `eth_getLogs` 限制 |
+|---|---|
+| Infura 免费版 | 单次最多 10,000 条结果；单次查询不超过 10 秒；官方未限定区块跨度；每次 255 Credits |
+| Chainstack Developer（免费） | 单次最多 100 个区块；25 请求/秒 |
+
+由于两家的限制不同，区块范围现在支持按链覆盖。网关默认值（初始 2000、
+最大 10000）适合 Infura 这类以结果数和查询耗时为上限的端点；Chainstack
+Developer 的链必须把两者都覆盖为 100：
+
+```json
+{
+  "chainId": 728126428,
+  "name": "Tron",
+  "tokenAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+  "blockRange": 100,
+  "maxBlockRange": 100
+}
+```
+
+`growThreshold` 5000 与 `shrinkThreshold` 10000 让自适应范围尽量贴近 Provider
+的结果上限，不再像旧默认值那样在 5,000 条时就提前减半，从而让每次请求尽量取满
+免费账户允许的数据量。
 
 ### WebSocket 协议
 
@@ -360,6 +388,11 @@ Tron 事件的 `From` / `To` 同样为 20 字节地址；可用
 
 所有重试次数、初始/最大等待时间、倍率、抖动均可配置。非标准代币可通过
 `TokenSymbol` / `TokenDecimals` 跳过元数据 RPC。
+
+`ChainConfig.BlockRange` 和 `ChainConfig.MaxBlockRange` 可按链覆盖全局
+`eth_getLogs` 区块范围。Provider 对区块跨度有硬限制时使用（例如 Chainstack
+Developer 的 100 区块限制），否则沿用全局值；自适应放大/缩小也按链独立生效，
+不会因为某一条受限的链拖小其他链的批次。
 
 对于 Polygon / Arbitrum 等不返回 `blockTimestamp` 的 Provider，可按链关闭时间戳
 区块头：
