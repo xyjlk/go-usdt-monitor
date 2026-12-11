@@ -19,6 +19,16 @@ import (
 // explicit opt-in through the config or -listen flag.
 const defaultListen = "127.0.0.1:8787"
 
+// Gateway defaults are tuned for low-credit operation: a 3-minute scan cycle,
+// a block range that covers a fast 3-minute window, and a one-second startup
+// offset between chains so their first requests do not bunch.
+const (
+	defaultPollInterval  = 3 * time.Minute
+	defaultBlockRange    = 2000
+	defaultMaxBlockRange = 2000
+	defaultStaggerDelay  = time.Second
+)
+
 // Duration accepts either a Go duration string ("3m", "250ms") or a number of
 // seconds in JSON.
 type Duration time.Duration
@@ -86,6 +96,7 @@ type fileChain struct {
 	Provider      string `json:"provider"`
 	TokenSymbol   string `json:"tokenSymbol"`
 	TokenDecimals *uint8 `json:"tokenDecimals"`
+	TimestampMode string `json:"timestampMode"`
 }
 
 // fileConfig is the JSON configuration accepted by the gateway.
@@ -187,6 +198,20 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 			}
 		}
 
+		mode := strings.TrimSpace(c.TimestampMode)
+		switch monitor.TimestampMode(mode) {
+		case "":
+		case monitor.TimestampAuto, monitor.TimestampBlock, monitor.TimestampNone:
+		default:
+			return gatewayConfig{}, fmt.Errorf("chains[%d].timestampMode must be auto, block, or none", i)
+		}
+		if mode == "" {
+			mode = timestampMode
+		}
+		if mode == "" {
+			mode = string(defaultTimestampMode(c.ChainID))
+		}
+
 		chains = append(chains, monitor.ChainConfig{
 			ChainID:       c.ChainID,
 			Name:          name,
@@ -195,6 +220,7 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 			Provider:      strings.TrimSpace(c.Provider),
 			TokenSymbol:   c.TokenSymbol,
 			TokenDecimals: c.TokenDecimals,
+			TimestampMode: monitor.TimestampMode(mode),
 		})
 		summaries = append(summaries, chainSummary{
 			ChainID:      c.ChainID,
@@ -204,17 +230,37 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 		})
 	}
 
+	pollInterval := fc.PollInterval.value()
+	if pollInterval == 0 {
+		pollInterval = defaultPollInterval
+	}
+	blockRange := fc.BlockRange
+	if blockRange == 0 {
+		blockRange = defaultBlockRange
+	}
+	maxBlockRange := fc.MaxBlockRange
+	if maxBlockRange == 0 {
+		maxBlockRange = defaultMaxBlockRange
+		if blockRange > maxBlockRange {
+			maxBlockRange = blockRange
+		}
+	}
+	staggerDelay := fc.StaggerDelay.value()
+	if staggerDelay == 0 {
+		staggerDelay = defaultStaggerDelay
+	}
+
 	cfg := monitor.Config{
 		Chains:         chains,
 		Providers:      providers,
-		PollInterval:   fc.PollInterval.value(),
+		PollInterval:   pollInterval,
 		Confirmations:  fc.Confirmations,
-		BlockRange:     fc.BlockRange,
+		BlockRange:     blockRange,
 		MinBlockRange:  fc.MinBlockRange,
-		MaxBlockRange:  fc.MaxBlockRange,
+		MaxBlockRange:  maxBlockRange,
 		ReorgDepth:     fc.ReorgDepth,
 		TimestampMode:  monitor.TimestampMode(timestampMode),
-		StaggerDelay:   fc.StaggerDelay.value(),
+		StaggerDelay:   staggerDelay,
 		RequestTimeout: fc.RequestTimeout.value(),
 	}
 	if fc.PollJitter != nil {
@@ -226,6 +272,17 @@ func (fc fileConfig) build() (gatewayConfig, error) {
 		Chains:  summaries,
 		Monitor: cfg,
 	}, nil
+}
+
+// defaultTimestampMode keeps the log-timestamp fast path only where the
+// provider actually returns blockTimestamp: Infura on Ethereum and Tron.
+// Other chains default to none, which avoids one eth_getBlockByNumber request
+// per block containing logs.
+func defaultTimestampMode(chainID uint64) monitor.TimestampMode {
+	if chainID == chain.Ethereum().ChainID || chainID == chain.Tron().ChainID {
+		return monitor.TimestampAuto
+	}
+	return monitor.TimestampNone
 }
 
 // expandEnv expands ${VAR} and $VAR references and reports missing variables

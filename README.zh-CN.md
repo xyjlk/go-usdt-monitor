@@ -230,6 +230,12 @@ Chainstack 及其他兼容 Provider 的写法相同：把 `rpcUrl` 换成对应�
 个 API Key 的链配置成同一个 `provider`。这样它们共享同一个限流器和请求节拍器，
 请求会按 `minRequestInterval` 错开，而不是在同一秒内一起发出。
 
+网关默认值按低 Credits 消耗设置：`pollInterval` 3 分钟、
+`blockRange`/`maxBlockRange` 2000、`staggerDelay` 1 秒、`confirmations` 12。
+`timestampMode` 在 Ethereum 和 Tron 上默认 `auto`（Provider 会返回日志时间戳），
+其他链默认 `none`，从而避免为每个有日志的区块额外请求一次
+`eth_getBlockByNumber`。可用全局或链级 `timestampMode` 覆盖。
+
 ### WebSocket 协议
 
 连接 `ws://<listen>/ws` 后发送 JSON：

@@ -292,6 +292,13 @@ the provider endpoint and give every chain that shares one API key the same
 requests are spaced by `minRequestInterval` instead of firing in the same
 second.
 
+Gateway defaults are tuned for low-credit operation: `pollInterval` 3m,
+`blockRange`/`maxBlockRange` 2000, `staggerDelay` 1s, and `confirmations` 12.
+`timestampMode` defaults to `auto` on Ethereum and Tron, where the provider
+includes the log timestamp, and to `none` on other chains, which avoids one
+`eth_getBlockByNumber` request per block with logs. Set `timestampMode`
+globally or inside a chain entry to override it.
+
 ### WebSocket protocol
 
 Connect to `ws://<listen>/ws` and send JSON messages:

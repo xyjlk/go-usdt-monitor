@@ -19,7 +19,10 @@ const (
 	pongWait       = 60 * time.Second
 	pingPeriod     = 30 * time.Second
 	maxMessageSize = 64 << 10
-	sendBufferSize = 256
+	// A 3-minute scan cycle on a busy chain delivers thousands of transfers in
+	// one burst. The buffer lets an unfiltered all-chain subscriber drain the
+	// burst without dropping events.
+	sendBufferSize = 4096
 )
 
 // clientRequest is one JSON message sent by a websocket subscriber.

@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Monitor.LimiterStats()` now reports `MinRequestInterval`, `PacedWaits`,
   `TotalPaceWait`, and `LastPaceWait`.
 
+### Changed
+
+- Gateway defaults now target low-credit operation: `pollInterval` 3m,
+  `blockRange`/`maxBlockRange` 2000, `staggerDelay` 1s. `timestampMode`
+  defaults to `auto` on Ethereum and Tron and to `none` on other chains, so
+  providers without log timestamps no longer trigger one header request per
+  block containing logs. A chain entry can override `timestampMode`.
+- The gateway websocket send buffer is larger, so an unfiltered all-chain
+  subscriber can drain the burst produced by a 3-minute scan cycle without
+  dropping events.
+
 ## [0.1.6] - 2026-12-05
 
 ### Changed

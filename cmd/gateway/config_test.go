@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	monitor "github.com/xyjlk/go-usdt-monitor"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -41,8 +43,17 @@ func TestLoadConfigAppliesDefaultsAndMetadata(t *testing.T) {
 	if cfg.Chains[0].TokenAddress != "0xdAC17F958D2ee523a2206206994597C13D831ec7" {
 		t.Fatalf("TokenAddress = %q", cfg.Chains[0].TokenAddress)
 	}
-	if cfg.Monitor.PollInterval != 0 || cfg.Monitor.Confirmations != 0 {
-		t.Fatalf("unexpected monitor overrides: %+v", cfg.Monitor)
+	if cfg.Monitor.PollInterval != 3*time.Minute {
+		t.Fatalf("PollInterval = %s, want 3m", cfg.Monitor.PollInterval)
+	}
+	if cfg.Monitor.BlockRange != 2000 || cfg.Monitor.MaxBlockRange != 2000 {
+		t.Fatalf("BlockRange = %d/%d, want 2000/2000", cfg.Monitor.BlockRange, cfg.Monitor.MaxBlockRange)
+	}
+	if cfg.Monitor.StaggerDelay != time.Second {
+		t.Fatalf("StaggerDelay = %s, want 1s", cfg.Monitor.StaggerDelay)
+	}
+	if cfg.Monitor.Chains[0].TimestampMode != monitor.TimestampAuto {
+		t.Fatalf("Ethereum TimestampMode = %q, want auto", cfg.Monitor.Chains[0].TimestampMode)
 	}
 }
 
@@ -70,7 +81,8 @@ func TestLoadConfigParsesDurationsAndProviders(t *testing.T) {
 				"chainId": 1,
 				"rpcUrl": "https://mainnet.example/v3/key",
 				"tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-				"provider": "infura"
+				"provider": "infura",
+				"timestampMode": "block"
 			}
 		]
 	}`)
@@ -94,6 +106,9 @@ func TestLoadConfigParsesDurationsAndProviders(t *testing.T) {
 	if cfg.Monitor.PollJitter != 0.25 {
 		t.Fatalf("PollJitter = %v", cfg.Monitor.PollJitter)
 	}
+	if got := cfg.Monitor.Chains[0].TimestampMode; got != monitor.TimestampBlock {
+		t.Fatalf("TimestampMode = %q, want block", got)
+	}
 	provider, ok := cfg.Monitor.Providers["infura"]
 	if !ok {
 		t.Fatal("infura provider missing")
@@ -103,6 +118,60 @@ func TestLoadConfigParsesDurationsAndProviders(t *testing.T) {
 	}
 	if provider.CreditCosts["eth_getLogs"] != 255 {
 		t.Fatalf("CreditCosts = %#v", provider.CreditCosts)
+	}
+}
+
+func TestTimestampModeDefaultsAndOverrides(t *testing.T) {
+	base := `{
+		"chains": [
+			{"chainId": 1, "rpcUrl": "https://eth.example", "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7"},
+			{"chainId": 137, "rpcUrl": "https://polygon.example", "tokenAddress": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F"},
+			{"chainId": 42161, "rpcUrl": "https://arbitrum.example", "tokenAddress": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"},
+			{"chainId": 728126428, "rpcUrl": "https://tron.example/jsonrpc", "tokenAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"}
+		]
+	}`
+
+	cfg, err := loadConfig(writeConfig(t, base))
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	want := []monitor.TimestampMode{
+		monitor.TimestampAuto,
+		monitor.TimestampNone,
+		monitor.TimestampNone,
+		monitor.TimestampAuto,
+	}
+	for i, mode := range want {
+		if got := cfg.Monitor.Chains[i].TimestampMode; got != mode {
+			t.Fatalf("chains[%d] TimestampMode = %q, want %q", i, got, mode)
+		}
+	}
+
+	global := `{
+		"timestampMode": "none",
+		"chains": [
+			{"chainId": 1, "rpcUrl": "https://eth.example", "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "timestampMode": "auto"},
+			{"chainId": 137, "rpcUrl": "https://polygon.example", "tokenAddress": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F"}
+		]
+	}`
+	cfg, err = loadConfig(writeConfig(t, global))
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if cfg.Monitor.Chains[0].TimestampMode != monitor.TimestampAuto {
+		t.Fatalf("chain override = %q, want auto", cfg.Monitor.Chains[0].TimestampMode)
+	}
+	if cfg.Monitor.Chains[1].TimestampMode != monitor.TimestampNone {
+		t.Fatalf("global default = %q, want none", cfg.Monitor.Chains[1].TimestampMode)
+	}
+
+	invalid := `{
+		"chains": [
+			{"chainId": 1, "rpcUrl": "https://eth.example", "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "timestampMode": "sometimes"}
+		]
+	}`
+	if _, err := loadConfig(writeConfig(t, invalid)); err == nil {
+		t.Fatal("loadConfig() error = nil, want invalid timestampMode error")
 	}
 }
 
@@ -170,6 +239,12 @@ func TestExampleConfigIsValid(t *testing.T) {
 	}
 	if cfg.Monitor.Providers["infura"].MinRequestInterval != time.Second {
 		t.Fatalf("MinRequestInterval = %s", cfg.Monitor.Providers["infura"].MinRequestInterval)
+	}
+	wantModes := []monitor.TimestampMode{monitor.TimestampAuto, monitor.TimestampNone, monitor.TimestampNone}
+	for i, mode := range wantModes {
+		if got := cfg.Monitor.Chains[i].TimestampMode; got != mode {
+			t.Fatalf("chains[%d] TimestampMode = %q, want %q", i, got, mode)
+		}
 	}
 }
 
