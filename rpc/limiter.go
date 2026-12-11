@@ -20,14 +20,28 @@ import (
 // requests at the effective credit rate so a full window cannot be spent in
 // one instant.
 //
+// MinRequestInterval optionally paces requests for the provider so chains that
+// share one API key issue them at staggered times instead of simultaneously.
+//
 // A zero RequestsPerSecond or CreditsPerSecond disables that dimension. If
-// both are zero, no limiter is installed.
+// both are zero and MinRequestInterval is zero as well, no limiter is
+// installed.
 type ProviderConfig struct {
 	// RequestsPerSecond limits the number of RPC requests per second. Zero
 	// disables request-count limiting.
 	RequestsPerSecond float64
 	// RequestBurst is the maximum request burst. Zero defaults to 1.
 	RequestBurst int
+	// MinRequestInterval enforces a minimum delay between two consecutive
+	// requests admitted for this provider, across every chain that shares it.
+	// It spreads the requests of chains that use one API key so they do not
+	// bunch into the same instant/second and trigger provider-side 429s.
+	//
+	// Pacing is independent of RequestsPerSecond: setting both 10 and 250ms
+	// yields evenly spaced requests instead of bursts of up to ten. Zero
+	// disables pacing. It is applied after the credit window admits a request,
+	// immediately before the HTTP request is sent.
+	MinRequestInterval time.Duration
 
 	// CreditsPerSecond is the provider's documented credit allowance per
 	// second. Zero disables credit limiting.
@@ -64,6 +78,7 @@ type Limiter interface {
 type Stats struct {
 	RequestsPerSecond          float64
 	RequestBurst               int
+	MinRequestInterval         time.Duration
 	CreditsPerSecond           int
 	EffectiveCreditsPerSecond  float64
 	CreditWindow               time.Duration
@@ -84,6 +99,9 @@ type Stats struct {
 	Waits                      int64
 	TotalWait                  time.Duration
 	LastWait                   time.Duration
+	PacedWaits                 int64
+	TotalPaceWait              time.Duration
+	LastPaceWait               time.Duration
 	RateLimitEvents            int64
 	LastRateLimitAt            time.Time
 	LastRateLimitChainID       uint64
@@ -129,6 +147,61 @@ type creditWindow struct {
 	waits     int64
 	totalWait time.Duration
 	lastWait  time.Duration
+}
+
+// requestPacer serializes request start times across all chains that share one
+// provider. Each admitted request reserves the next slot at least Interval
+// after the previous one, so concurrent chains produce an evenly spaced
+// request stream instead of a burst.
+type requestPacer struct {
+	mu       sync.Mutex
+	interval time.Duration
+	next     time.Time
+	now      func() time.Time
+	sleep    func(context.Context, time.Duration) error
+
+	waits     int64
+	totalWait time.Duration
+	lastWait  time.Duration
+}
+
+func newRequestPacer(interval time.Duration) *requestPacer {
+	return &requestPacer{
+		interval: interval,
+		now:      time.Now,
+		sleep:    sleepContext,
+	}
+}
+
+func (p *requestPacer) wait(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := p.now()
+
+		p.mu.Lock()
+		if !now.Before(p.next) {
+			p.next = now.Add(p.interval)
+			p.mu.Unlock()
+			return nil
+		}
+		wait := p.next.Sub(now)
+		p.waits++
+		p.totalWait += wait
+		p.lastWait = wait
+		p.mu.Unlock()
+
+		if err := p.sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+func (p *requestPacer) stats() (int64, time.Duration, time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.waits, p.totalWait, p.lastWait
 }
 
 func newCreditWindow(limit int, window time.Duration) *creditWindow {
@@ -286,9 +359,11 @@ type providerLimiter struct {
 	requests *rate.Limiter
 	smooth   *rate.Limiter
 	window   *creditWindow
+	pacer    *requestPacer
 
 	requestsPerSecond float64
 	requestBurst      int
+	minInterval       time.Duration
 	creditsPerSecond  int
 	effectiveRate     float64
 	creditWindow      time.Duration
@@ -306,7 +381,7 @@ type providerLimiter struct {
 }
 
 // NewProviderLimiter builds a limiter from cfg. It returns (nil, nil) when
-// both dimensions are disabled.
+// every dimension (request rate, credits, and request pacing) is disabled.
 func NewProviderLimiter(cfg ProviderConfig) (Limiter, error) {
 	if cfg.RequestsPerSecond < 0 || math.IsNaN(cfg.RequestsPerSecond) || math.IsInf(cfg.RequestsPerSecond, 0) {
 		return nil, fmt.Errorf("rpc: invalid RequestsPerSecond %v", cfg.RequestsPerSecond)
@@ -320,6 +395,9 @@ func NewProviderLimiter(cfg ProviderConfig) (Limiter, error) {
 	if cfg.CreditWindow < 0 {
 		return nil, fmt.Errorf("rpc: CreditWindow must not be negative")
 	}
+	if cfg.MinRequestInterval < 0 {
+		return nil, fmt.Errorf("rpc: MinRequestInterval must not be negative")
+	}
 	if math.IsNaN(cfg.CreditSafetyFactor) || math.IsInf(cfg.CreditSafetyFactor, 0) ||
 		cfg.CreditSafetyFactor < 0 || cfg.CreditSafetyFactor > 1 {
 		return nil, fmt.Errorf("rpc: CreditSafetyFactor must be between 0 and 1")
@@ -330,13 +408,14 @@ func NewProviderLimiter(cfg ProviderConfig) (Limiter, error) {
 		}
 	}
 
-	if cfg.RequestsPerSecond == 0 && cfg.CreditsPerSecond == 0 {
+	if cfg.RequestsPerSecond == 0 && cfg.CreditsPerSecond == 0 && cfg.MinRequestInterval == 0 {
 		return nil, nil
 	}
 
 	l := &providerLimiter{
 		requestsPerSecond: cfg.RequestsPerSecond,
 		requestBurst:      cfg.RequestBurst,
+		minInterval:       cfg.MinRequestInterval,
 		creditsPerSecond:  cfg.CreditsPerSecond,
 		creditWindow:      cfg.CreditWindow,
 		safetyFactor:      cfg.CreditSafetyFactor,
@@ -345,6 +424,9 @@ func NewProviderLimiter(cfg ProviderConfig) (Limiter, error) {
 	}
 	if l.requestBurst == 0 {
 		l.requestBurst = 1
+	}
+	if l.minInterval > 0 {
+		l.pacer = newRequestPacer(l.minInterval)
 	}
 	for method, cost := range cfg.CreditCosts {
 		l.costs[method] = cost
@@ -412,6 +494,11 @@ func (l *providerLimiter) Wait(ctx context.Context, chainID uint64, method strin
 			return err
 		}
 	}
+	if l.pacer != nil {
+		if err := l.pacer.wait(ctx); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -458,10 +545,14 @@ func (l *providerLimiter) Stats() Stats {
 	stats := Stats{
 		RequestsPerSecond:         l.requestsPerSecond,
 		RequestBurst:              l.requestBurst,
+		MinRequestInterval:        l.minInterval,
 		CreditsPerSecond:          l.creditsPerSecond,
 		CreditWindow:              l.creditWindow,
 		CreditSafetyFactor:        l.safetyFactor,
 		EffectiveCreditsPerSecond: l.effectiveRate,
+	}
+	if l.pacer != nil {
+		stats.PacedWaits, stats.TotalPaceWait, stats.LastPaceWait = l.pacer.stats()
 	}
 	if l.window != nil {
 		windowStats := l.window.Stats()

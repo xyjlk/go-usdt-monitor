@@ -423,6 +423,8 @@ func (c *Client) waitLimiter(ctx context.Context, method string) error {
 			"chain_id", c.chainID,
 			"method", method,
 			"cost", statsProvider.Cost(method),
+			"min_request_interval", stats.MinRequestInterval,
+			"paced_waits", stats.PacedWaits,
 			"window_credits", stats.WindowCredits,
 			"window_limit", stats.WindowLimit,
 			"available_credits", stats.AvailableCredits,

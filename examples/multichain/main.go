@@ -58,6 +58,10 @@ func main() {
 			"infura": {
 				RequestsPerSecond: 10,
 				RequestBurst:      5,
+				// Space requests from all chains that share this key. Infura
+				// charges 255 credits per eth_getLogs on a 500 credit/s budget,
+				// so two chains polling at once would otherwise collide.
+				MinRequestInterval: 250 * time.Millisecond,
 				// Infura Free allows 500 credits/second. The SDK keeps 20%
 				// headroom and enforces a strict rolling one-second window.
 				CreditsPerSecond:   500,

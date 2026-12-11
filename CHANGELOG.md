@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cmd/gateway`: a standalone WebSocket gateway that scans the configured
+  contracts through Infura, Chainstack, or any Ethereum-compatible JSON-RPC
+  endpoint and pushes decoded transfers to subscribers. Subscriptions support
+  optional chain, contract, address, direction, and minimum-amount filters, plus
+  reorg notices, `/healthz`, and `/stats`. The WebSocket API has no
+  authentication in this version and defaults to `127.0.0.1:8787`.
+- `rpc.ProviderConfig.MinRequestInterval` paces consecutive requests for one
+  provider, so chains that share an API key are staggered instead of issuing
+  requests in the same instant and tripping per-second 429 limits.
+  `Monitor.LimiterStats()` now reports `MinRequestInterval`, `PacedWaits`,
+  `TotalPaceWait`, and `LastPaceWait`.
+
 ## [0.1.6] - 2026-12-05
 
 ### Changed

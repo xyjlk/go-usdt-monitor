@@ -71,9 +71,10 @@ type Config struct {
 	// required and chain IDs must be unique.
 	Chains []ChainConfig
 
-	// Providers configures shared request/credit limiters by provider name.
-	// Chains with the same Provider value share a limiter. If exactly one
-	// provider is configured, chains without a Provider value use it.
+	// Providers configures shared request/credit limiters and optional request
+	// pacing by provider name. Chains with the same Provider value share one
+	// limiter. If exactly one provider is configured, chains without a
+	// Provider value use it.
 	Providers map[string]rpc.ProviderConfig
 
 	// PollInterval is the target delay between scan cycles. Default: 30s.

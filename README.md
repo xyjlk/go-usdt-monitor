@@ -27,6 +27,7 @@ USDT contract ──eth_getLogs(Transfer)──> parser ──> TransferEvent �
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Multi-chain and shared Infura credits](#multi-chain-and-shared-infura-credits)
+- [WebSocket gateway](#websocket-gateway)
 - [Tron](#tron)
 - [Event fields](#event-fields)
 - [Configuration](#configuration)
@@ -215,8 +216,10 @@ cfg := monitor.Config{
 		"infura": {
 			RequestsPerSecond: 10,
 			RequestBurst:      5,
+			// Stagger chains that share this API key.
+			MinRequestInterval: 250 * time.Millisecond,
 			CreditsPerSecond:  500, // Infura Free; verify your plan.
-			CreditWindow:      time.Second,
+			CreditWindow:       time.Second,
 			CreditSafetyFactor: 0.8, // use at most 400 credits/s
 			DefaultCreditCost: 80,
 			CreditCosts: map[string]int{
@@ -241,6 +244,85 @@ provider is configured.
 
 A complete runnable example is in
 [`examples/multichain`](examples/multichain/main.go).
+
+## WebSocket gateway
+
+[`cmd/gateway`](cmd/gateway/main.go) turns the SDK into a standalone service
+for other projects: it scans the configured contracts through Infura,
+Chainstack, or any other Ethereum-compatible JSON-RPC endpoint and pushes every
+decoded transfer to websocket subscribers.
+
+```bash
+export INFURA_API_KEY=...
+go run ./cmd/gateway -config cmd/gateway/gateway.example.json
+```
+
+The config file declares providers, chains, and contracts. `${VAR}` references
+in `rpcUrl` are expanded from the environment, and a missing variable fails
+startup instead of silently producing a broken endpoint:
+
+```json
+{
+  "listen": "127.0.0.1:8787",
+  "pollInterval": "3m",
+  "providers": {
+    "infura": {
+      "requestsPerSecond": 10,
+      "requestBurst": 1,
+      "minRequestInterval": "1s",
+      "creditsPerSecond": 500,
+      "creditSafetyFactor": 0.8,
+      "creditCosts": {"eth_blockNumber": 80, "eth_getLogs": 255}
+    }
+  },
+  "chains": [
+    {
+      "chainId": 1,
+      "rpcUrl": "https://mainnet.infura.io/v3/${INFURA_API_KEY}",
+      "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "provider": "infura"
+    }
+  ]
+}
+```
+
+Chainstack and other compatible providers use the same shape: set `rpcUrl` to
+the provider endpoint and give every chain that shares one API key the same
+`provider` name. They then share one limiter and one request pacer, so their
+requests are spaced by `minRequestInterval` instead of firing in the same
+second.
+
+### WebSocket protocol
+
+Connect to `ws://<listen>/ws` and send JSON messages:
+
+```json
+{"op":"subscribe","id":"deposits","chains":[1],"addresses":["0x..."],"direction":"in","minAmount":"100"}
+```
+
+Every filter is optional. `addresses` matches either side unless `direction` is
+`in` (recipient) or `out` (sender); `minAmount` is expressed in whole token
+units. The reply confirms the subscription:
+
+```json
+{"op":"subscribed","id":"deposits"}
+```
+
+Matching transfers are pushed with the client-chosen subscription ID:
+
+```json
+{"type":"transfer","subscription":"deposits","data":{"chainId":1,"from":"0x...","to":"0x...","amount":"250","txHash":"0x...","blockNumber":123,"status":"confirmed"}}
+```
+
+Reorg notices use `{"type":"reorg",...}`. `{"op":"unsubscribe","id":"deposits"}`
+removes a subscription and `{"op":"ping"}` returns `{"op":"pong"}`. Invalid
+subscriptions return `{"op":"error","id":"...","error":"..."}`. Events are
+dropped for clients whose send buffer is full; `/healthz` exposes client,
+subscription, and drop counters, and `/stats` also includes limiter statistics.
+
+The websocket API has **no authentication** in this version, so the default
+listen address is `127.0.0.1:8787`. Put it behind a reverse proxy that adds
+authentication before exposing it to a network.
 
 ## Tron
 
@@ -365,11 +447,15 @@ cfg.Chains[1].TimestampMode = monitor.TimestampNone // event.Timestamp may be ze
 
 ## RPC rate limiting and Infura credits
 
-The limiter has two independent dimensions:
+The limiter has three independent dimensions:
 
 - `RequestsPerSecond` + `RequestBurst` — request count.
 - `CreditsPerSecond` + `CreditWindow` + `CreditSafetyFactor` — provider credits,
   weighted per JSON-RPC method using `CreditCosts` and `DefaultCreditCost`.
+- `MinRequestInterval` — minimum spacing between consecutive requests for the
+  provider, shared by every chain that uses the same API key. This staggers
+  chains so their requests do not land in the same instant and trip a
+  per-second 429.
 
 Credits are enforced with a **strict rolling window**, not a large token bucket.
 For a 500 credit/second allowance and the default 0.8 safety factor, the SDK
@@ -379,7 +465,7 @@ avoids the burst pattern (500 credits immediately, then another 500 over the
 next second) that can produce HTTP 429. If a provider documents a different
 window, set `CreditWindow`.
 
-Both dimensions are optional. A single `ProviderConfig` is shared by every
+All three dimensions are optional. A single `ProviderConfig` is shared by every
 chain whose `ChainConfig.Provider` names it, so concurrent chains cannot
 accidentally exceed one API key's budget. The SDK does **not** hard-code any
 provider quota or credit table.
@@ -418,6 +504,7 @@ rolling window and smoothing determine actual scheduling. New code should set
 | `CreditWindow` | `1s` | Rolling accounting window. |
 | `CreditSafetyFactor` | `0.8` | Fraction of the provider allowance the SDK may use. |
 | `RequestBurst` | `1` | Request-count burst; independent of credits. |
+| `MinRequestInterval` | `0` (disabled) | Minimum spacing between consecutive requests; staggers chains sharing one API key. |
 
 ### Measuring credits in real time
 
@@ -736,6 +823,7 @@ provider is not required. The suite covers:
 ├── internal/testrpc/   deterministic fake JSON-RPC server for tests
 ├── examples/           runnable integrations
 ├── cmd/credits-test/   live credit/429 diagnostics tool
+├── cmd/gateway/        websocket subscription gateway and example config
 ├── tests/              black-box public API integration test
 ├── monitor.go          public lifecycle and multi-chain orchestration
 ├── scanner.go          per-chain scan loop, confirmations, reorg

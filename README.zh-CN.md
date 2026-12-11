@@ -23,6 +23,8 @@ SDK 只负责链上扫描：RPC、`eth_getLogs`、区块游标、确认数、链
   `ChainID + TxHash + LogIndex` 实现幂等。
 - 区分 HTTP 429、JSON-RPC `-32005`、超时、连接失败、返回日志过多、参数错误。
 - 按 Provider 共享请求限流和 **Credits** 限流，避免多链突破同一个 API Key 配额。
+- 可按 Provider 配置 `MinRequestInterval`，让共享同一 API Key 的多链请求错峰发送。
+- 附带 `cmd/gateway` 服务，把解析后的转账通过 WebSocket 推送给其他项目。
 - 不依赖数据库、Web 框架或地址簿。
 
 ## 不做什么
@@ -157,8 +159,10 @@ cfg := monitor.Config{
 		"infura": {
 			RequestsPerSecond: 10,
 			RequestBurst:      5,
+			// 让共用这个 API Key 的多链请求错峰。
+			MinRequestInterval: 250 * time.Millisecond,
 			CreditsPerSecond:  500, // Infura Free；请按实际套餐修改
-			CreditWindow:      time.Second,
+			CreditWindow:       time.Second,
 			CreditSafetyFactor: 0.8, // 最多使用 400 credits/s
 			DefaultCreditCost: 80,
 			CreditCosts: map[string]int{
@@ -182,6 +186,79 @@ cfg := monitor.Config{
 完整示例：[`examples/multichain`](examples/multichain/main.go)、
 [`examples/tron`](examples/tron/main.go)；实时 Credits 诊断程序：
 [`cmd/credits-test`](cmd/credits-test/main.go)。
+
+## WebSocket 网关
+
+[`cmd/gateway`](cmd/gateway/main.go) 把 SDK 封装成独立服务：用 Infura、Chainstack
+或其他 Ethereum-compatible JSON-RPC 地址扫描配置的合约，并把解析后的每笔转账
+通过 WebSocket 推送给其他项目。
+
+```bash
+export INFURA_API_KEY=...
+go run ./cmd/gateway -config cmd/gateway/gateway.example.json
+```
+
+配置文件声明 Provider、链和合约。`rpcUrl` 中的 `${VAR}` 会从环境变量展开；变量
+缺失时启动直接失败，而不是生成一个不可用的地址：
+
+```json
+{
+  "listen": "127.0.0.1:8787",
+  "pollInterval": "3m",
+  "providers": {
+    "infura": {
+      "requestsPerSecond": 10,
+      "requestBurst": 1,
+      "minRequestInterval": "1s",
+      "creditsPerSecond": 500,
+      "creditSafetyFactor": 0.8,
+      "creditCosts": {"eth_blockNumber": 80, "eth_getLogs": 255}
+    }
+  },
+  "chains": [
+    {
+      "chainId": 1,
+      "rpcUrl": "https://mainnet.infura.io/v3/${INFURA_API_KEY}",
+      "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "provider": "infura"
+    }
+  ]
+}
+```
+
+Chainstack 及其他兼容 Provider 的写法相同：把 `rpcUrl` 换成对应地址，并把共用同一
+个 API Key 的链配置成同一个 `provider`。这样它们共享同一个限流器和请求节拍器，
+请求会按 `minRequestInterval` 错开，而不是在同一秒内一起发出。
+
+### WebSocket 协议
+
+连接 `ws://<listen>/ws` 后发送 JSON：
+
+```json
+{"op":"subscribe","id":"deposits","chains":[1],"addresses":["0x..."],"direction":"in","minAmount":"100"}
+```
+
+所有过滤条件都是可选的。`addresses` 默认匹配发送方或接收方；`direction` 为 `in`
+时只匹配接收方，为 `out` 时只匹配发送方；`minAmount` 使用代币整数单位。
+订阅成功返回：
+
+```json
+{"op":"subscribed","id":"deposits"}
+```
+
+命中的转账会带上客户端指定的订阅 ID 推送：
+
+```json
+{"type":"transfer","subscription":"deposits","data":{"chainId":1,"from":"0x...","to":"0x...","amount":"250","txHash":"0x...","blockNumber":123,"status":"confirmed"}}
+```
+
+链重组通知使用 `{"type":"reorg",...}`。`{"op":"unsubscribe","id":"deposits"}`
+删除订阅，`{"op":"ping"}` 返回 `{"op":"pong"}`，非法订阅返回
+`{"op":"error","id":"...","error":"..."}`。客户端发送缓冲满时事件会被丢弃；
+`/healthz` 暴露连接数、订阅数和丢弃计数，`/stats` 还会返回限流器统计。
+
+当前版本的 WebSocket **没有鉴权**，因此默认只监听 `127.0.0.1:8787`。如果要暴露到
+网络，请放在带鉴权的反向代理之后。
 
 ## Tron
 
@@ -287,10 +364,12 @@ cfg.Chains[1].TimestampMode = monitor.TimestampNone // event.Timestamp 可能为
 
 ## RPC 限流与 Infura Credits
 
-限流器有两个独立维度：
+限流器有三个独立维度：
 
 - `RequestsPerSecond` + `RequestBurst`：请求次数。
 - `CreditsPerSecond` + `CreditWindow` + `CreditSafetyFactor`：按 JSON-RPC 方法加权的 Credits。
+- `MinRequestInterval`：同一 Provider 下连续两次请求的最小间隔，由共用该 API Key
+  的所有链共享。它把多链请求错开，避免它们在同一瞬间发出而触发每秒 429。
 
 Credits 使用**严格滚动窗口**，不是大容量令牌桶。500 credits/s、默认 0.8 安全系数
 时，任意 1 秒窗口最多只使用 400 Credits，并按有效速率平滑发送。这样保留了 20%
@@ -328,6 +407,7 @@ Credits，额外的区块范围只会增加 `eth_getLogs`。目标区块哈希�
 | `CreditWindow` | `1s` | 滚动统计窗口 |
 | `CreditSafetyFactor` | `0.8` | 允许使用 Provider 额度的比例 |
 | `RequestBurst` | `1` | 请求次数突发，与 Credits 独立 |
+| `MinRequestInterval` | `0`（关闭） | 连续请求的最小间隔，用于错开共用 API Key 的多链请求 |
 
 ### 实时观察 Credits
 
@@ -540,6 +620,7 @@ go build ./...
 ├── internal/testrpc/   测试用内存 JSON-RPC 服务
 ├── examples/           可运行示例
 ├── cmd/credits-test/   实时 Credits/429 诊断工具
+├── cmd/gateway/        WebSocket 订阅网关与示例配置
 ├── tests/              仅使用公开 API 的黑盒测试
 ├── monitor.go          对外生命周期与多链编排
 ├── scanner.go          单链扫描、确认数、重组

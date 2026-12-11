@@ -1,0 +1,248 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	monitor "github.com/xyjlk/go-usdt-monitor"
+	"github.com/xyjlk/go-usdt-monitor/chain"
+	"github.com/xyjlk/go-usdt-monitor/rpc"
+)
+
+// defaultListen keeps the gateway on loopback by default. The websocket API
+// has no authentication in this version, so exposing it publicly is an
+// explicit opt-in through the config or -listen flag.
+const defaultListen = "127.0.0.1:8787"
+
+// Duration accepts either a Go duration string ("3m", "250ms") or a number of
+// seconds in JSON.
+type Duration time.Duration
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *Duration) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return fmt.Errorf("duration must not be empty")
+	}
+	if data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		parsed, err := time.ParseDuration(strings.TrimSpace(text))
+		if err != nil {
+			return fmt.Errorf("invalid duration %q: %w", text, err)
+		}
+		*d = Duration(parsed)
+		return nil
+	}
+	var seconds float64
+	if err := json.Unmarshal(data, &seconds); err != nil {
+		return fmt.Errorf("duration must be a string like \"3m\" or a number of seconds")
+	}
+	*d = Duration(time.Duration(seconds * float64(time.Second)))
+	return nil
+}
+
+func (d Duration) value() time.Duration { return time.Duration(d) }
+
+// fileProvider is the JSON form of rpc.ProviderConfig.
+type fileProvider struct {
+	RequestsPerSecond  float64        `json:"requestsPerSecond"`
+	RequestBurst       int            `json:"requestBurst"`
+	MinRequestInterval Duration       `json:"minRequestInterval"`
+	CreditsPerSecond   int            `json:"creditsPerSecond"`
+	CreditWindow       Duration       `json:"creditWindow"`
+	CreditSafetyFactor float64        `json:"creditSafetyFactor"`
+	DefaultCreditCost  int            `json:"defaultCreditCost"`
+	CreditCosts        map[string]int `json:"creditCosts"`
+}
+
+func (p fileProvider) toRPC() rpc.ProviderConfig {
+	return rpc.ProviderConfig{
+		RequestsPerSecond:  p.RequestsPerSecond,
+		RequestBurst:       p.RequestBurst,
+		MinRequestInterval: p.MinRequestInterval.value(),
+		CreditsPerSecond:   p.CreditsPerSecond,
+		CreditWindow:       p.CreditWindow.value(),
+		CreditSafetyFactor: p.CreditSafetyFactor,
+		DefaultCreditCost:  p.DefaultCreditCost,
+		CreditCosts:        p.CreditCosts,
+	}
+}
+
+// fileChain is the JSON form of monitor.ChainConfig. Chain IDs and token
+// addresses are validated by the monitor when it is created.
+type fileChain struct {
+	ChainID       uint64 `json:"chainId"`
+	Name          string `json:"name"`
+	RPCURL        string `json:"rpcUrl"`
+	TokenAddress  string `json:"tokenAddress"`
+	Provider      string `json:"provider"`
+	TokenSymbol   string `json:"tokenSymbol"`
+	TokenDecimals *uint8 `json:"tokenDecimals"`
+}
+
+// fileConfig is the JSON configuration accepted by the gateway.
+type fileConfig struct {
+	Listen         string                  `json:"listen"`
+	PollInterval   Duration                `json:"pollInterval"`
+	Confirmations  uint64                  `json:"confirmations"`
+	BlockRange     uint64                  `json:"blockRange"`
+	MinBlockRange  uint64                  `json:"minBlockRange"`
+	MaxBlockRange  uint64                  `json:"maxBlockRange"`
+	ReorgDepth     uint64                  `json:"reorgDepth"`
+	TimestampMode  string                  `json:"timestampMode"`
+	StaggerDelay   Duration                `json:"staggerDelay"`
+	PollJitter     *float64                `json:"pollJitter"`
+	RequestTimeout Duration                `json:"requestTimeout"`
+	Providers      map[string]fileProvider `json:"providers"`
+	Chains         []fileChain             `json:"chains"`
+}
+
+// chainSummary is exposed by /healthz so callers can confirm what is being
+// monitored without reading the config file.
+type chainSummary struct {
+	ChainID      uint64 `json:"chainId"`
+	Name         string `json:"name"`
+	TokenAddress string `json:"tokenAddress"`
+	Provider     string `json:"provider,omitempty"`
+}
+
+// gatewayConfig is the validated gateway configuration.
+type gatewayConfig struct {
+	Listen  string
+	Chains  []chainSummary
+	Monitor monitor.Config
+}
+
+func loadConfig(path string) (gatewayConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return gatewayConfig{}, fmt.Errorf("read config: %w", err)
+	}
+	var fc fileConfig
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fc); err != nil {
+		return gatewayConfig{}, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return fc.build()
+}
+
+func (fc fileConfig) build() (gatewayConfig, error) {
+	listen := strings.TrimSpace(fc.Listen)
+	if listen == "" {
+		listen = defaultListen
+	}
+	if _, err := net.ResolveTCPAddr("tcp", listen); err != nil {
+		return gatewayConfig{}, fmt.Errorf("invalid listen address %q: %w", listen, err)
+	}
+	if len(fc.Chains) == 0 {
+		return gatewayConfig{}, fmt.Errorf("chains must contain at least one entry")
+	}
+
+	timestampMode := strings.TrimSpace(fc.TimestampMode)
+	switch monitor.TimestampMode(timestampMode) {
+	case "":
+	case monitor.TimestampAuto, monitor.TimestampBlock, monitor.TimestampNone:
+	default:
+		return gatewayConfig{}, fmt.Errorf("timestampMode must be auto, block, or none")
+	}
+
+	providers := make(map[string]rpc.ProviderConfig, len(fc.Providers))
+	for name, provider := range fc.Providers {
+		if strings.TrimSpace(name) == "" {
+			return gatewayConfig{}, fmt.Errorf("provider names must not be empty")
+		}
+		providers[name] = provider.toRPC()
+	}
+
+	chains := make([]monitor.ChainConfig, 0, len(fc.Chains))
+	summaries := make([]chainSummary, 0, len(fc.Chains))
+	for i, c := range fc.Chains {
+		rpcURL, err := expandEnv(strings.TrimSpace(c.RPCURL))
+		if err != nil {
+			return gatewayConfig{}, fmt.Errorf("chains[%d].rpcUrl: %w", i, err)
+		}
+		if rpcURL == "" {
+			return gatewayConfig{}, fmt.Errorf("chains[%d].rpcUrl is required", i)
+		}
+		tokenAddress := strings.TrimSpace(c.TokenAddress)
+		if tokenAddress == "" {
+			return gatewayConfig{}, fmt.Errorf("chains[%d].tokenAddress is required", i)
+		}
+
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			if info, ok := chain.Lookup(c.ChainID); ok {
+				name = info.Name
+			} else {
+				name = fmt.Sprintf("chain-%d", c.ChainID)
+			}
+		}
+
+		chains = append(chains, monitor.ChainConfig{
+			ChainID:       c.ChainID,
+			Name:          name,
+			RPCURL:        rpcURL,
+			TokenAddress:  tokenAddress,
+			Provider:      strings.TrimSpace(c.Provider),
+			TokenSymbol:   c.TokenSymbol,
+			TokenDecimals: c.TokenDecimals,
+		})
+		summaries = append(summaries, chainSummary{
+			ChainID:      c.ChainID,
+			Name:         name,
+			TokenAddress: tokenAddress,
+			Provider:     strings.TrimSpace(c.Provider),
+		})
+	}
+
+	cfg := monitor.Config{
+		Chains:         chains,
+		Providers:      providers,
+		PollInterval:   fc.PollInterval.value(),
+		Confirmations:  fc.Confirmations,
+		BlockRange:     fc.BlockRange,
+		MinBlockRange:  fc.MinBlockRange,
+		MaxBlockRange:  fc.MaxBlockRange,
+		ReorgDepth:     fc.ReorgDepth,
+		TimestampMode:  monitor.TimestampMode(timestampMode),
+		StaggerDelay:   fc.StaggerDelay.value(),
+		RequestTimeout: fc.RequestTimeout.value(),
+	}
+	if fc.PollJitter != nil {
+		cfg.PollJitter = *fc.PollJitter
+	}
+
+	return gatewayConfig{
+		Listen:  listen,
+		Chains:  summaries,
+		Monitor: cfg,
+	}, nil
+}
+
+// expandEnv expands ${VAR} and $VAR references and reports missing variables
+// instead of silently replacing them with an empty string, which would turn a
+// mistyped API key into a confusing endpoint error.
+func expandEnv(value string) (string, error) {
+	var missing []string
+	expanded := os.Expand(value, func(key string) string {
+		env, ok := os.LookupEnv(key)
+		if !ok {
+			missing = append(missing, key)
+			return ""
+		}
+		return env
+	})
+	if len(missing) > 0 {
+		return "", fmt.Errorf("environment variable %s is not set", strings.Join(missing, ", "))
+	}
+	return expanded, nil
+}

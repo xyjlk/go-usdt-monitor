@@ -130,11 +130,88 @@ func TestProviderLimiterStatsAndRateLimitRecording(t *testing.T) {
 	}
 }
 
+func TestRequestPacerSpacesRequests(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	now := base
+	var sleeps []time.Duration
+	pacer := newRequestPacer(250 * time.Millisecond)
+	pacer.now = func() time.Time { return now }
+	pacer.sleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
+
+	if err := pacer.wait(context.Background()); err != nil {
+		t.Fatalf("first wait() error = %v", err)
+	}
+	if err := pacer.wait(context.Background()); err != nil {
+		t.Fatalf("second wait() error = %v", err)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 250*time.Millisecond {
+		t.Fatalf("sleeps = %v, want one 250ms wait", sleeps)
+	}
+
+	waits, total, last := pacer.stats()
+	if waits != 1 || total != 250*time.Millisecond || last != 250*time.Millisecond {
+		t.Fatalf("stats = %d %s %s", waits, total, last)
+	}
+}
+
+func TestRequestPacerWaitContext(t *testing.T) {
+	pacer := newRequestPacer(time.Hour)
+	if err := pacer.wait(context.Background()); err != nil {
+		t.Fatalf("first wait() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := pacer.wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait() error = %v, want context.Canceled", err)
+	}
+}
+
+func TestProviderLimiterPacesRequestsAcrossChains(t *testing.T) {
+	limiter, err := NewProviderLimiter(ProviderConfig{MinRequestInterval: time.Second})
+	if err != nil {
+		t.Fatalf("NewProviderLimiter() error = %v", err)
+	}
+	p := limiter.(*providerLimiter)
+
+	base := time.Unix(1_700_000_000, 0)
+	now := base
+	var sleeps []time.Duration
+	p.pacer.now = func() time.Time { return now }
+	p.pacer.sleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
+
+	if err := p.Wait(context.Background(), 1, "eth_getLogs"); err != nil {
+		t.Fatalf("Wait(chain 1) error = %v", err)
+	}
+	if err := p.Wait(context.Background(), 137, "eth_getLogs"); err != nil {
+		t.Fatalf("Wait(chain 137) error = %v", err)
+	}
+	if len(sleeps) != 1 || sleeps[0] != time.Second {
+		t.Fatalf("sleeps = %v, want one 1s wait between chains", sleeps)
+	}
+
+	stats := p.Stats()
+	if stats.MinRequestInterval != time.Second {
+		t.Fatalf("MinRequestInterval = %s, want 1s", stats.MinRequestInterval)
+	}
+	if stats.PacedWaits != 1 || stats.TotalPaceWait != time.Second || stats.LastPaceWait != time.Second {
+		t.Fatalf("pace stats = %d %s %s", stats.PacedWaits, stats.TotalPaceWait, stats.LastPaceWait)
+	}
+}
+
 func TestProviderLimiterRejectsInvalidSafetyAndWindow(t *testing.T) {
 	tests := []ProviderConfig{
 		{CreditsPerSecond: 500, CreditSafetyFactor: -0.1},
 		{CreditsPerSecond: 500, CreditSafetyFactor: 1.1},
 		{CreditsPerSecond: 500, CreditWindow: -time.Second},
+		{MinRequestInterval: -time.Second},
 	}
 	for _, cfg := range tests {
 		if _, err := NewProviderLimiter(cfg); err == nil {

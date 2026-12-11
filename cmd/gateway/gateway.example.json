@@ -1,0 +1,58 @@
+{
+  "listen": "127.0.0.1:8787",
+  "pollInterval": "3m",
+  "confirmations": 12,
+  "blockRange": 1000,
+  "minBlockRange": 1,
+  "maxBlockRange": 1000,
+  "reorgDepth": 128,
+  "timestampMode": "auto",
+  "staggerDelay": "250ms",
+  "pollJitter": 0.1,
+  "requestTimeout": "30s",
+  "providers": {
+    "infura": {
+      "requestsPerSecond": 10,
+      "requestBurst": 1,
+      "minRequestInterval": "1s",
+      "creditsPerSecond": 500,
+      "creditWindow": "1s",
+      "creditSafetyFactor": 0.8,
+      "defaultCreditCost": 80,
+      "creditCosts": {
+        "eth_chainId": 5,
+        "eth_blockNumber": 80,
+        "eth_getBlockByNumber": 80,
+        "eth_call": 80,
+        "eth_getLogs": 255
+      }
+    }
+  },
+  "chains": [
+    {
+      "chainId": 1,
+      "name": "Ethereum",
+      "rpcUrl": "https://mainnet.infura.io/v3/${INFURA_API_KEY}",
+      "tokenAddress": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "provider": "infura",
+      "tokenSymbol": "USDT",
+      "tokenDecimals": 6
+    },
+    {
+      "chainId": 137,
+      "name": "Polygon",
+      "rpcUrl": "https://polygon-mainnet.infura.io/v3/${INFURA_API_KEY}",
+      "tokenAddress": "0xc2132D05D31c914a87C6611C10748AEb04B58e8F",
+      "provider": "infura",
+      "tokenDecimals": 6
+    },
+    {
+      "chainId": 42161,
+      "name": "Arbitrum",
+      "rpcUrl": "https://arbitrum-mainnet.infura.io/v3/${INFURA_API_KEY}",
+      "tokenAddress": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+      "provider": "infura",
+      "tokenDecimals": 6
+    }
+  ]
+}
